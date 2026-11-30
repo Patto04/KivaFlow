@@ -11,9 +11,11 @@ Formas de ejecutarlo:
 from __future__ import annotations
 
 import argparse
+import datetime
 import functools
 import http.server
 import json
+import shutil
 import threading
 import time
 import urllib.parse
@@ -25,24 +27,139 @@ from kivaflow import edmonds_karp as ek
 from kivaflow import grafo, paleta, pedido, simulacion, verificacion
 
 RAIZ = Path(__file__).resolve().parent
+DATA_DIR = RAIZ / "data"
+BACKUP_DIR = DATA_DIR / ".original_backup"
 PUERTO_DEFAULT = 8501
 
 
+def _construir_dataset_js(nodos_csv: str, aristas_csv: str) -> str:
+    n_esc = nodos_csv.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${")
+    a_esc = aristas_csv.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${")
+    return (
+        "// Auto-generated from data/nodos.csv and data/aristas.csv for instant offline & file:// loading\n"
+        "window.KIVAFLOW_CSV = {\n"
+        f"  nodos: `{n_esc.strip()}`,\n"
+        f"  aristas: `{a_esc.strip()}`\n"
+        "};\n"
+    )
+
+
 class KivaFlowAPI:
-    """Estado del grafo en memoria para responder consultas desde Python."""
+    """Estado del grafo en memoria y persistencia directa sobre la carpeta data/."""
 
     def __init__(self) -> None:
-        self.nodos = grafo.leer_nodos()
-        self.aristas = grafo.leer_aristas()
-        self.ids = list(self.nodos.keys())
-        self.skus = grafo.indice_skus(self.nodos)
-        self.estructuras = {
-            "punta": grafo.construir_estructuras(self.nodos, self.aristas, "punta"),
-            "valle": grafo.construir_estructuras(self.nodos, self.aristas, "valle"),
+        self._lock = threading.Lock()
+        self._mtime_nodos = 0.0
+        self._mtime_aristas = 0.0
+        self._asegurar_respaldo_base()
+        self.recargar()
+
+    def _asegurar_respaldo_base(self) -> None:
+        nodos_orig = DATA_DIR / "nodos.csv"
+        aristas_orig = DATA_DIR / "aristas.csv"
+        if nodos_orig.exists() and aristas_orig.exists() and not (BACKUP_DIR / "nodos.csv").exists():
+            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(nodos_orig, BACKUP_DIR / "nodos.csv")
+            shutil.copy2(aristas_orig, BACKUP_DIR / "aristas.csv")
+
+    def verificar_cambios_en_disco(self) -> bool:
+        """Si el usuario editó data/nodos.csv o data/aristas.csv directamente en su editor, recarga automáticamente."""
+        try:
+            mn = (DATA_DIR / "nodos.csv").stat().st_mtime
+            ma = (DATA_DIR / "aristas.csv").stat().st_mtime
+            if mn != self._mtime_nodos or ma != self._mtime_aristas:
+                n_txt = (DATA_DIR / "nodos.csv").read_text(encoding="utf-8-sig").strip() + "\n"
+                a_txt = (DATA_DIR / "aristas.csv").read_text(encoding="utf-8-sig").strip() + "\n"
+                (DATA_DIR / "dataset.js").write_text(_construir_dataset_js(n_txt, a_txt), encoding="utf-8")
+                self.recargar()
+                return True
+        except OSError:
+            pass
+        return False
+
+    def recargar(self) -> None:
+        with self._lock:
+            self.nodos = grafo.leer_nodos()
+            self.aristas = grafo.leer_aristas()
+            try:
+                self._mtime_nodos = (DATA_DIR / "nodos.csv").stat().st_mtime
+                self._mtime_aristas = (DATA_DIR / "aristas.csv").stat().st_mtime
+            except OSError:
+                pass
+            self.ids = list(self.nodos.keys())
+            self.skus = grafo.indice_skus(self.nodos)
+            self.estructuras = {
+                "punta": grafo.construir_estructuras(self.nodos, self.aristas, "punta"),
+                "valle": grafo.construir_estructuras(self.nodos, self.aristas, "valle"),
+            }
+            self.cap_base = grafo.capacidades(self.aristas)
+            self.muelles = [
+                nid for nid, d in self.nodos.items() if d["es_estacion"] and d["zona"] == "Empaque y Despacho"
+            ]
+            self.racks_picking = [
+                nid for nid, d in self.nodos.items() if not d["es_estacion"] and d["zona"] == "Picking"
+            ]
+
+    def guardar_en_data(self, nodos_csv: str, aristas_csv: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        self._asegurar_respaldo_base()
+        n_txt = nodos_csv.lstrip("\ufeff").strip() + "\n"
+        a_txt = aristas_csv.lstrip("\ufeff").strip() + "\n"
+        if not n_txt.startswith("Nodo,Fila,Columna,Zona,Tipo_Ubicacion"):
+            raise ValueError("Cabecera de nodos.csv inválida.")
+        if not a_txt.startswith("Nodo_Origen,Nodo_Destino,Pasillo,Distancia_m"):
+            raise ValueError("Cabecera de aristas.csv inválida.")
+
+        (DATA_DIR / "nodos.csv").write_text("\ufeff" + n_txt, encoding="utf-8")
+        (DATA_DIR / "aristas.csv").write_text("\ufeff" + a_txt, encoding="utf-8")
+        (DATA_DIR / "dataset.js").write_text(_construir_dataset_js(n_txt, a_txt), encoding="utf-8")
+
+        self.recargar()
+        delta_n = len(self.nodos) - 1800
+        delta_a = len(self.aristas) - 3515
+        es_editado = delta_n != 0 or delta_a != 0 or bool((meta or {}).get("isEdited"))
+        estado_doc = {
+            "editado": es_editado,
+            "ultima_actualizacion": datetime.datetime.now().isoformat(timespec="seconds"),
+            "total_nodos": len(self.nodos),
+            "total_aristas": len(self.aristas),
+            "nodos_base": 1800,
+            "aristas_base": 3515,
+            "delta_nodos": delta_n,
+            "delta_aristas": delta_a,
+            "resumen_operaciones": (meta or {}).get("opsSummary", {}),
+            "archivos_actualizados": ["data/nodos.csv", "data/aristas.csv", "data/dataset.js"],
+            "cambios_recientes": (meta or {}).get("changeLog", [])[-12:],
         }
-        self.cap_base = grafo.capacidades(self.aristas)
-        self.muelles = [nid for nid, d in self.nodos.items() if d["es_estacion"] and d["zona"] == "Empaque y Despacho"]
-        self.racks_picking = [nid for nid, d in self.nodos.items() if not d["es_estacion"] and d["zona"] == "Picking"]
+        (DATA_DIR / "estado_dataset.json").write_text(
+            json.dumps(estado_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return estado_doc
+
+    def restablecer_data_original(self) -> dict[str, Any]:
+        if not (BACKUP_DIR / "nodos.csv").exists() or not (BACKUP_DIR / "aristas.csv").exists():
+            raise FileNotFoundError("No existe respaldo original en data/.original_backup.")
+        n_txt = (BACKUP_DIR / "nodos.csv").read_text(encoding="utf-8-sig").strip() + "\n"
+        a_txt = (BACKUP_DIR / "aristas.csv").read_text(encoding="utf-8-sig").strip() + "\n"
+        (DATA_DIR / "nodos.csv").write_text("\ufeff" + n_txt, encoding="utf-8")
+        (DATA_DIR / "aristas.csv").write_text("\ufeff" + a_txt, encoding="utf-8")
+        (DATA_DIR / "dataset.js").write_text(_construir_dataset_js(n_txt, a_txt), encoding="utf-8")
+        self.recargar()
+        estado_doc = {
+            "editado": False,
+            "ultima_actualizacion": datetime.datetime.now().isoformat(timespec="seconds"),
+            "total_nodos": len(self.nodos),
+            "total_aristas": len(self.aristas),
+            "nodos_base": 1800,
+            "aristas_base": 3515,
+            "delta_nodos": 0,
+            "delta_aristas": 0,
+            "archivos_actualizados": ["data/nodos.csv", "data/aristas.csv", "data/dataset.js"],
+            "cambios_recientes": [],
+        }
+        (DATA_DIR / "estado_dataset.json").write_text(
+            json.dumps(estado_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return estado_doc
 
     def calcular_comparacion(
         self,
@@ -171,9 +288,19 @@ class KivaFlowHandler(http.server.SimpleHTTPRequestHandler):
         cuerpo = json.dumps(datos, ensure_ascii=False).encode("utf-8")
         self.send_response(codigo)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()
         self.wfile.write(cuerpo)
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
 
     def _error_400(self, mensaje: str) -> None:
         self._enviar_json({"error": mensaje}, codigo=400)
@@ -209,12 +336,30 @@ class KivaFlowHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/estado":
+            self.api.verificar_cambios_en_disco()
             self._enviar_json(
                 {
+                    "ok": True,
                     "motor": "Python (kivaflow)",
                     "nodos": len(self.api.nodos),
                     "aristas": len(self.api.aristas),
                     "skus_unicos": len(self.api.skus),
+                    "editado": len(self.api.nodos) != 1800 or len(self.api.aristas) != 3515,
+                }
+            )
+            return
+
+        if parsed.path == "/api/dataset/actual":
+            self.api.verificar_cambios_en_disco()
+            n_txt = (DATA_DIR / "nodos.csv").read_text(encoding="utf-8-sig")
+            a_txt = (DATA_DIR / "aristas.csv").read_text(encoding="utf-8-sig")
+            self._enviar_json(
+                {
+                    "ok": True,
+                    "nodos_csv": n_txt,
+                    "aristas_csv": a_txt,
+                    "nodos": len(self.api.nodos),
+                    "aristas": len(self.api.aristas),
                 }
             )
             return
@@ -250,9 +395,9 @@ class KivaFlowHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/turno":
-            n_ops = self._leer_entero(params, "operarios", 12, 1, 60)
-            max_prod = self._leer_entero(params, "max_prod", 3, 1, 10)
-            semilla = self._leer_entero(params, "semilla", 1, 0, 999999)
+            n_ops = self._leer_entero(params, "operarios", 12, 1, 100000)
+            max_prod = self._leer_entero(params, "max_prod", 3, 1, 100000)
+            semilla = self._leer_entero(params, "semilla", 1, 0, 999999999)
             if n_ops is None or max_prod is None or semilla is None:
                 return
             alg = params.get("alg", ["bfs"])[0].strip()
@@ -284,21 +429,58 @@ class KivaFlowHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/experimentos":
-            por_esc = self._leer_entero(params, "pedidos", 10, 1, 60)
-            semilla = self._leer_entero(params, "semilla", 42, 0, 999999)
+            por_esc = self._leer_entero(params, "pedidos", 10, 1, 100000)
+            semilla = self._leer_entero(params, "semilla", 42, 0, 999999999)
             if por_esc is None or semilla is None:
                 return
             self._enviar_json(self.api.ejecutar_experimentos(por_esc, semilla))
             return
 
         if parsed.path == "/api/verificar":
-            semilla = self._leer_entero(params, "semilla", 42, 0, 999999)
+            semilla = self._leer_entero(params, "semilla", 42, 0, 999999999)
             if semilla is None:
                 return
             self._enviar_json(verificacion.verificar_todo(self.api.nodos, self.api.aristas, semilla=semilla))
             return
 
         super().do_GET()
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length > 250 * 1024 * 1024:
+            self._error_400("Carga útil demasiado grande.")
+            return
+        raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+        try:
+            payload = json.loads(raw_body) if raw_body.strip() else {}
+        except json.JSONDecodeError:
+            self._error_400("El cuerpo de la petición debe ser JSON válido.")
+            return
+
+        if parsed.path == "/api/dataset/guardar":
+            nodos_csv = payload.get("nodos_csv", "")
+            aristas_csv = payload.get("aristas_csv", "")
+            meta = payload.get("meta") or {}
+            if not nodos_csv or not aristas_csv:
+                self._error_400("Se requieren 'nodos_csv' y 'aristas_csv'.")
+                return
+            try:
+                estado = self.api.guardar_en_data(nodos_csv, aristas_csv, meta)
+                self._enviar_json({"ok": True, "estado": estado})
+            except Exception as exc:
+                self._error_400(f"Error al guardar en data/: {exc}")
+            return
+
+        if parsed.path == "/api/dataset/restablecer":
+            try:
+                estado = self.api.restablecer_data_original()
+                self._enviar_json({"ok": True, "estado": estado})
+            except Exception as exc:
+                self._error_400(f"No se pudo restablecer data/: {exc}")
+            return
+
+        self._error_400("Endpoint POST no reconocido.")
 
 
 def resumen_consola(api: KivaFlowAPI) -> None:

@@ -311,6 +311,12 @@
       }
     }
     // 2. Condición primal: el camino reconstruido desde start hasta target existe y suma dist[target]
+    const targetDist = dist.get(target) ?? Infinity;
+    if (!Number.isFinite(targetDist)) {
+      const pUnreach = reconstruct(parent, target);
+      const validUnreach = pUnreach.length <= 1 && target !== start;
+      return { ok: validUnreach && maxError < 1e-6, maxError };
+    }
     const path = reconstruct(parent, target);
     if (!path.length || path[0] !== start || path[path.length - 1] !== target) {
       return { ok: false, maxError: Infinity };
@@ -541,7 +547,11 @@
   KF.simularTurno = function (data, opts) {
     const rng = KF.mulberry32(opts.semilla || 1);
     const operators = [];
-    const muelles = data.estacionesDespacho.length ? data.estacionesDespacho : data.estaciones;
+    const muelles = data.estacionesDespacho && data.estacionesDespacho.length
+      ? data.estacionesDespacho
+      : data.estaciones && data.estaciones.length
+        ? data.estaciones
+        : data.ids;
 
     const baseCaps = data.buildCapacities(null);
     const baseEk = KF.edmondsKarpBetweenZones(
@@ -561,17 +571,24 @@
     }
     const liveUsage = new Map();
     const baseDir = data.graphs[opts.hora].directed;
-    const racksPool = data.racksPicking && data.racksPicking.length ? data.racksPicking : data.racks;
+    const racksPool = data.racksPicking && data.racksPicking.length
+      ? data.racksPicking
+      : data.racks && data.racks.length
+        ? data.racks
+        : data.ids;
 
     let sumTimeS = 0;
     let sumDistAdj = 0;
 
     for (let i = 0; i < opts.nOps; i++) {
       const start = muelles[Math.floor(rng() * muelles.length)];
-      const k = 1 + Math.floor(rng() * opts.maxProd);
+      const maxAvail = Math.max(1, racksPool.length - (racksPool.includes(start) ? 1 : 0));
+      const k = Math.min(maxAvail, 1 + Math.floor(rng() * Math.max(1, opts.maxProd)));
       const picks = [];
       const chosen = new Set([start]);
-      while (picks.length < k) {
+      let guard = 0;
+      while (picks.length < k && guard < racksPool.length * 4 + 20) {
+        guard++;
         const cand = racksPool[Math.floor(rng() * racksPool.length)];
         if (!chosen.has(cand)) {
           chosen.add(cand);
@@ -673,6 +690,53 @@
       flowRes,
       ekSteps,
       baseFlow,
+    };
+  };
+
+  /* ---------- Estimación de Tiempo, Memoria (RAM) y Almacenamiento por algoritmo ---------- */
+  KF.estimateAlgorithmResources = function (alg, data, elapsedMs, extra = {}) {
+    const V = data.ids.length;
+    const E = data.aristas.length;
+    const pathLen = extra.pathLen || 0;
+    const cutLen = extra.cutLen || 0;
+    const augPaths = extra.augPaths || 0;
+
+    let ramBytes = 0;
+    let storageBytes = 0;
+    let structuresNote = "";
+
+    if (alg === "bfs") {
+      // Lista de adyacencia (V listas + 2E referencias) + cola FIFO + mapas parent/level
+      ramBytes = V * 180 + E * 96 + (extra.visited || V * 0.45) * 48;
+      // Nodos + aristas sin peso en CSV + ruta resultante
+      storageBytes = V * 24 + E * 26 + pathLen * 14;
+      structuresNote = "Lista de adyacencia + cola FIFO + mapas padre/nivel";
+    } else if (alg === "bellman_ford") {
+      // Lista de 2E aristas dirigidas con peso + mapas dist y parent para todos los V nodos
+      ramBytes = V * 220 + 2 * E * 82;
+      // Aristas ponderadas (origen, destino, tiempo_s) + tabla dist/ruta resultante
+      storageBytes = V * 28 + E * 42 + pathLen * 18;
+      structuresNote = "Lista de aristas ponderadas (2E) + tablas dist y padre (V)";
+    } else {
+      // Edmonds-Karp: red de capacidades + red residual (2E) + cola/parent BFS + conjunto corte mínimo
+      ramBytes = V * 212 + 2 * E * 74 + augPaths * 120;
+      // Red de capacidades (origen, destino, cap) + caminos de aumento + aristas del corte mínimo
+      storageBytes = V * 18 + E * 26 + cutLen * 44 + augPaths * 80;
+      structuresNote = "Red de capacidades + red residual + BFS de aumento y corte mínimo";
+    }
+
+    return {
+      alg,
+      name: KF.NOMBRE[alg] || alg,
+      color: KF.PALETA.ALGORITMO[alg] || KF.PALETA.TINTA,
+      complexityTime: (KF.COMPLEJIDAD[alg] && KF.COMPLEJIDAD[alg].tiempo) || "—",
+      complexitySpace: (KF.COMPLEJIDAD[alg] && KF.COMPLEJIDAD[alg].espacio) || "—",
+      timeMs: Math.max(0.05, Number(elapsedMs) || 0),
+      ramBytes,
+      storageBytes,
+      ramText: KF.formatBytes(ramBytes),
+      storageText: KF.formatBytes(storageBytes),
+      structuresNote,
     };
   };
 })(window);
