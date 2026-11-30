@@ -1,0 +1,29 @@
+{
+  "editado": true,
+  "ultima_actualizacion": "2026-11-29T21:44:40",
+  "total_nodos": 2804,
+  "total_aristas": 5493,
+  "nodos_base": 1800,
+  "aristas_base": 3515,
+  "delta_nodos": 1004,
+  "delta_aristas": 1978,
+  "resumen_operaciones": {
+    "nodosAnadidos": 1004,
+    "nodosQuitados": 0,
+    "pasillosAnadidos": 1978,
+    "pasillosQuitados": 0
+  },
+  "archivos_actualizados": [
+    "data/nodos.csv",
+    "data/aristas.csv",
+    "data/dataset.js"
+  ],
+  "cambios_recientes": [
+    {
+      "kind": "anadir_lote",
+      "label": "+1 000 ubicaciones",
+      "detail": "+1 975 pasillos en data/",
+      "time": "21:44:40"
+    }
+  ]
+}

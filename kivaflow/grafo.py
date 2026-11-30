@@ -40,8 +40,14 @@ def edge_key(u: str, v: str) -> tuple[str, str]:
     return (u, v) if u < v else (v, u)
 
 
+def _parse_coord(val: str) -> int | float:
+    txt = val.strip()
+    f = float(txt)
+    return int(f) if f.is_integer() else round(f, 3)
+
+
 def leer_nodos(ruta: Path | None = None) -> dict[str, dict[str, Any]]:
-    """Lee nodos.csv usando utf-8-sig para tolerar archivos con o sin BOM."""
+    """Lee nodos.csv usando utf-8-sig para tolerar archivos con o sin BOM y coordenadas enteras o decimales."""
     archivo = ruta or (DATA_DIR / "nodos.csv")
     nodos: dict[str, dict[str, Any]] = {}
     with open(archivo, encoding="utf-8-sig", newline="") as f:
@@ -50,8 +56,8 @@ def leer_nodos(ruta: Path | None = None) -> dict[str, dict[str, Any]]:
             tipo = r["Tipo_Ubicacion"].strip()
             nodos[nid] = {
                 "id": nid,
-                "fila": int(r["Fila"]),
-                "col": int(r["Columna"]),
+                "fila": _parse_coord(r["Fila"]),
+                "col": _parse_coord(r["Columna"]),
                 "zona": r["Zona"].strip(),
                 "tipo": tipo,
                 "es_estacion": tipo == "Estación de trabajo",
@@ -106,6 +112,8 @@ def construir_estructuras(
     campo_peso = "tiempo_valle" if perfil == "valle" else "tiempo_punta"
     for a in aristas:
         u, v = a["u"], a["v"]
+        if u not in ady or v not in ady:
+            continue
         w = float(a[campo_peso])
         ady[u].append((v, w))
         ady[v].append((u, w))

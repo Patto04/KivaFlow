@@ -1,0 +1,79 @@
+{
+  "python": "3.12.10",
+  "sistema": "Windows 11",
+  "segundos": 6.435,
+  "integridad": {
+    "nodos": 2804,
+    "aristas": 5493,
+    "conexo": false,
+    "sin_aislados": false,
+    "pesos_positivos": true,
+    "ciclos_negativos": 0
+  },
+  "algoritmos": {
+    "bfs": {
+      "consultas": 100,
+      "aciertos": 100,
+      "error_max": 0.0
+    },
+    "bellman_ford": {
+      "consultas": 40,
+      "aciertos": 40,
+      "error_max": 0.0
+    },
+    "edmonds_karp": {
+      "consultas": 6,
+      "aciertos": 6,
+      "pares": [
+        {
+          "origen": "Recepción y Almacenamiento",
+          "destino": "Picking",
+          "flujo_maximo": 133,
+          "capacidad_corte": 133,
+          "pasillos_corte": 70,
+          "ok": true
+        },
+        {
+          "origen": "Recepción y Almacenamiento",
+          "destino": "Empaque y Despacho",
+          "flujo_maximo": 120,
+          "capacidad_corte": 120,
+          "pasillos_corte": 76,
+          "ok": true
+        },
+        {
+          "origen": "Picking",
+          "destino": "Recepción y Almacenamiento",
+          "flujo_maximo": 133,
+          "capacidad_corte": 133,
+          "pasillos_corte": 70,
+          "ok": true
+        },
+        {
+          "origen": "Picking",
+          "destino": "Empaque y Despacho",
+          "flujo_maximo": 138,
+          "capacidad_corte": 138,
+          "pasillos_corte": 70,
+          "ok": true
+        },
+        {
+          "origen": "Empaque y Despacho",
+          "destino": "Recepción y Almacenamiento",
+          "flujo_maximo": 120,
+          "capacidad_corte": 120,
+          "pasillos_corte": 77,
+          "ok": true
+        },
+        {
+          "origen": "Empaque y Despacho",
+          "destino": "Picking",
+          "flujo_maximo": 138,
+          "capacidad_corte": 138,
+          "pasillos_corte": 70,
+          "ok": true
+        }
+      ]
+    }
+  }
+}

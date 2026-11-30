@@ -40,10 +40,13 @@ def simular_turno(
 
     for i in range(n_operarios):
         inicio = muelles[int(rng() * len(muelles))]
-        k = 1 + int(rng() * max_productos)
+        max_avail = max(1, len(racks) - (1 if inicio in racks else 0))
+        k = min(max_avail, 1 + int(rng() * max(1, max_productos)))
         destinos: list[str] = []
         vistos = {inicio}
-        while len(destinos) < k:
+        intentos = 0
+        while len(destinos) < k and intentos < len(racks) * 4 + 20:
+            intentos += 1
             cand = racks[int(rng() * len(racks))]
             if cand not in vistos:
                 vistos.add(cand)

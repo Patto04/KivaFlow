@@ -21,8 +21,8 @@ def ejecutar_experimentos(pedidos_por_escenario: int = 10, semilla: int = 42) ->
     nodos = grafo.leer_nodos()
     aristas = grafo.leer_aristas()
     ids = list(nodos.keys())
-    muelles = [nid for nid, d in nodos.items() if d["es_estacion"] and d["zona"] == "Empaque y Despacho"]
-    racks = [nid for nid, d in nodos.items() if not d["es_estacion"] and d["zona"] == "Picking"]
+    muelles = [nid for nid, d in nodos.items() if d["es_estacion"] and d["zona"] == "Empaque y Despacho"] or list(nodos.keys())
+    racks = [nid for nid, d in nodos.items() if not d["es_estacion"] and d["zona"] == "Picking"] or list(nodos.keys())
     rng = grafo.mulberry32(semilla)
 
     filas: list[dict[str, object]] = []
@@ -37,9 +37,13 @@ def ejecutar_experimentos(pedidos_por_escenario: int = 10, semilla: int = 42) ->
 
         for _ in range(pedidos_por_escenario):
             inicio = muelles[int(rng() * len(muelles))]
+            max_disp = max(1, len(racks) - (1 if inicio in racks else 0))
+            meta_prod = min(n_prod, max_disp)
             destinos: list[str] = []
             vistos = {inicio}
-            while len(destinos) < n_prod:
+            intentos = 0
+            while len(destinos) < meta_prod and intentos < len(racks) * 4 + 20:
+                intentos += 1
                 cand = racks[int(rng() * len(racks))]
                 if cand not in vistos:
                     vistos.add(cand)

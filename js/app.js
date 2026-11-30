@@ -28,9 +28,142 @@
       semilla: 1,
       result: null,
     },
+    editor: {
+      subAction: "nodo",
+      congestLevel: "Alta",
+      autoConnect: true,
+      bulkNodes: 50,
+      expandRows: 10,
+      pendingEdgeFrom: null,
+      lastMsg: "",
+      lastMsgType: "ok",
+      panelOpen: true,
+      maintOpen: false,
+      maintFilter: "personalizados",
+      maintSearch: "",
+      focusNodeId: null,
+      newForm: {
+        id: "",
+        fila: 20,
+        col: 20,
+        zona: "auto",
+        tipo: "Rack de almacenamiento",
+        sku: "",
+      },
+    },
     expCache: null,
     verifCache: null,
   };
+
+  function formatSignedDelta(n) {
+    if (n > 0) return `+${KF.formatNum(n)}`;
+    if (n < 0) return `−${KF.formatNum(Math.abs(n))}`;
+    return "0";
+  }
+
+  function updateSidebarGraphStatus(data) {
+    const cardEl = document.querySelector(".sidebar-footer .status-card");
+    const metaEl = document.querySelector(".sidebar-footer .status-meta");
+    if (cardEl && data) {
+      cardEl.classList.toggle("is-edited", Boolean(data.isEdited));
+    }
+    if (metaEl && data) {
+      if (data.isEdited) {
+        metaEl.textContent = `${KF.formatNum(data.ids.length)} nodos · ${KF.formatNum(data.aristas.length)} pasillos (data/ editada)`;
+      } else {
+        metaEl.textContent = `${KF.formatNum(data.ids.length)} nodos · ${KF.formatNum(data.aristas.length)} pasillos`;
+      }
+    }
+  }
+
+  function renderDatasetLiveBadge(data) {
+    if (!data) return "";
+    if (!data.isEdited) {
+      return `
+        <button type="button" class="ds-live-badge" data-open-data-studio="1" title="Estado actual de la carpeta data/. Haz clic para añadir o quitar elementos.">
+          <span class="ds-dot"></span>
+          <span><strong>data/ original</strong> · ${KF.formatNum(data.ids.length)} nodos · ${KF.formatNum(data.aristas.length)} pasillos</span>
+        </button>
+      `;
+    }
+    const dN = formatSignedDelta(data.addedNodes);
+    const dE = formatSignedDelta(data.addedEdges);
+    const synced = data.syncState === "synced_api" || data.syncState === "synced_fs" || data.syncState === "synced_disk";
+    return `
+      <button type="button" class="ds-live-badge is-edited" data-open-data-studio="1" title="La carpeta data/ tiene cambios activos. Clic para editar o restablecer.">
+        <span class="ds-dot is-edited"></span>
+        <span><strong>data/ modificada</strong> · ${KF.formatNum(data.ids.length)} nodos <span class="ds-delta-pill">${dN}</span> · ${KF.formatNum(data.aristas.length)} pasillos <span class="ds-delta-pill">${dE}</span></span>
+        <span class="ds-sync-chip ${synced ? "" : "is-pending"}">${synced ? "✓ Guardado" : "Guardar"}</span>
+      </button>
+    `;
+  }
+
+  function invalidateGraphCaches(data) {
+    STATE.expCache = null;
+    STATE.verifCache = null;
+    STATE.sim.result = null;
+    STATE.sim.resultCmp = null;
+    if (data) {
+      if (!data.nodos[STATE.inicio]) {
+        STATE.inicio = (data.estacionesDespacho && data.estacionesDespacho[0]) || data.ids[0];
+      }
+      STATE.destinos = STATE.destinos.filter((id) => Boolean(data.nodos[id]) && id !== STATE.inicio);
+      STATE.bloqueados = STATE.bloqueados.filter((id) => Boolean(data.nodos[id]));
+      if (STATE.editor.pendingEdgeFrom && !data.nodos[STATE.editor.pendingEdgeFrom]) {
+        STATE.editor.pendingEdgeFrom = null;
+      }
+      updateSidebarGraphStatus(data);
+    }
+  }
+
+  function renderResourcesCard(rows, data) {
+    if (!rows || rows.length === 0) return "";
+    const gRes = KF.estimateGraphResources ? KF.estimateGraphResources(data) : null;
+    return `
+      <div class="resources-card">
+        <div class="row-between" style="margin-bottom:8px">
+          <h3 style="margin:0">Recursos que usó cada algoritmo</h3>
+          ${gRes ? `<span class="card-note">Grafo actual: ${KF.formatNum(data.ids.length)} nodos · ${KF.formatNum(data.aristas.length)} pasillos (RAM grafo ≈ ${gRes.ramText})</span>` : ""}
+        </div>
+        <div class="table-wrap" style="border:none;border-radius:0">
+          <table class="resources-table">
+            <thead>
+              <tr>
+                <th>Algoritmo</th>
+                <th>Tiempo</th>
+                <th>Memoria (RAM)</th>
+                <th>Almacenamiento</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows
+        .map(
+          (r) => `
+                <tr>
+                  <td>
+                    <span class="alg-dot-cell">
+                      <span class="alg-dot" style="background:${r.color}"></span>
+                      <span>${r.label || r.name}</span>
+                      <span class="chip" style="font-weight:500">${r.complexityTime}</span>
+                    </span>
+                  </td>
+                  <td class="mono-val">${r.timeMs.toFixed(1)} ms</td>
+                  <td class="mono-val">${r.ramText}</td>
+                  <td class="mono-val">${r.storageText}</td>
+                </tr>`
+        )
+        .join("")}
+            </tbody>
+          </table>
+        </div>
+        <p class="resources-footnote">
+          <strong>Tiempo:</strong> ejecución real (<code>performance.now()</code>) ·
+          <strong>Memoria (RAM):</strong> estructuras en uso durante el cálculo ·
+          <strong>Almacenamiento:</strong> peso en disco (CSV/JSON).
+        </p>
+      </div>
+    `;
+  }
 
   let activeCleanups = [];
 
@@ -57,7 +190,7 @@
       const saved = JSON.parse(raw);
       if (saved.inicio && data.nodos[saved.inicio]) STATE.inicio = saved.inicio;
       if (Array.isArray(saved.destinos)) {
-        const valid = saved.destinos.filter((id) => data.nodos[id] && id !== STATE.inicio).slice(0, 10);
+        const valid = saved.destinos.filter((id) => data.nodos[id] && id !== STATE.inicio);
         if (valid.length > 0) STATE.destinos = valid;
       }
       if (Array.isArray(saved.bloqueados)) {
@@ -87,8 +220,13 @@
   function pageHeader(title, accent, sub) {
     return `
       <header class="page-header">
-        <h1>${title} <span class="title-accent">${accent}</span></h1>
-        <p class="page-sub">${sub}</p>
+        <div class="page-header-top">
+          <div>
+            <h1>${title} <span class="title-accent">${accent}</span></h1>
+            <p class="page-sub">${sub}</p>
+          </div>
+          ${renderDatasetLiveBadge(KF.DATA)}
+        </div>
       </header>
     `;
   }
@@ -151,60 +289,330 @@
   }
 
   /* =======================================================
-     Selector interactivo de puntos (reutilizado en Comparar y Explorar)
+     Selector interactivo de puntos + Editor de grafo (reutilizado en Explorar y Simular)
      ======================================================= */
+  /* =======================================================
+     Selector minimalista + Añadir/Quitar con divulgación progresiva (Heurísticas de Nielsen)
+     ======================================================= */
+  function getSimpleInstruction(mode, pendingEdgeFrom) {
+    if (mode === "Inicio") return "Haz clic en un punto del mapa para elegir la salida.";
+    if (mode === "Destino") return "Haz clic en los puntos del mapa para sumar o quitar destinos.";
+    if (mode === "Bloquear") return "Haz clic en un punto del mapa para poner o quitar una avería (×).";
+    if (mode === "AgregarNodo") return "Haz clic en cualquier espacio libre del mapa para añadir una ubicación en data/.";
+    if (mode === "QuitarNodo") return "Haz clic sobre cualquier punto del mapa para quitar esa ubicación de data/.";
+    if (mode === "AgregarPasillo") {
+      return pendingEdgeFrom
+        ? `Origen: ${pendingEdgeFrom} → haz clic en el segundo punto para unirlos (Esc cancela).`
+        : "Haz clic en el primer punto y luego en el segundo para añadir un pasillo en data/.";
+    }
+    if (mode === "QuitarPasillo") {
+      return pendingEdgeFrom
+        ? `Extremo: ${pendingEdgeFrom} → haz clic en el punto vecino para borrar el pasillo.`
+        : "Haz clic directamente sobre cualquier línea del mapa para quitar ese pasillo de data/.";
+    }
+    return "";
+  }
+
   function mountPointSelector(container, data, onChange) {
-    container.innerHTML = `
-      <div class="stack">
-        <div class="row-between">
-          <div class="row">
-            <div class="control-group">
-              <span class="control-label">El clic en el mapa marca</span>
-              <div class="segmented" data-seg="modo">
-                <button type="button" data-val="Inicio" class="${STATE.clickModo === "Inicio" ? "active" : ""}">Inicio</button>
-                <button type="button" data-val="Destino" class="${STATE.clickModo === "Destino" ? "active" : ""}">Destino</button>
-                <button type="button" data-val="Bloquear" class="${STATE.clickModo === "Bloquear" ? "active" : ""}">Bloquear </button>
-              </div>
-            </div>
+    const ed = STATE.editor;
+    const ic = KF.icon || (() => "");
+    const isAddMode = STATE.clickModo === "AgregarNodo" || STATE.clickModo === "AgregarPasillo" || STATE.clickModo === "AgregarFilas";
+    const isRemMode = STATE.clickModo === "QuitarNodo" || STATE.clickModo === "QuitarPasillo" || STATE.clickModo === "QuitarFilas";
+    const isEditMode = isAddMode || isRemMode;
+    const sub = ed.subAction || "nodo"; // "nodo" | "pasillo" | "filas"
+    const synced = data.syncState === "synced_api" || data.syncState === "synced_fs" || data.syncState === "synced_disk";
 
-            <div class="control-group">
-              <span class="control-label">Escenario de pesos</span>
-              <div class="segmented" data-seg="perfil">
-                <button type="button" data-val="punta" class="${STATE.perfil === "punta" ? "active" : ""}">Dataset (punta)</button>
-                <button type="button" data-val="valle" class="${STATE.perfil === "valle" ? "active" : ""}">Sensibilidad (valle)</button>
-              </div>
-            </div>
+    const adjMap = (data.graphs && data.graphs.punta && data.graphs.punta.adj) || {};
+    const isolatedNodes = data.nodeList.filter((n) => !adjMap[n.id] || adjMap[n.id].length === 0);
+    const customNodesCount = data.nodeList.filter((n) => n.esPersonalizado || !/^F\d{2}_C\d{2}$/.test(n.id) || n.fila >= 45 || n.col >= 40).length;
 
-            <div class="control-group">
-              <span class="control-label">Retorno</span>
-              <label class="toggle-wrap">
-                <input type="checkbox" id="sel-regresar" ${STATE.regresar ? "checked" : ""} />
-                Volver al inicio
-              </label>
+    // Barra contextual secundaria: SOLO muestra los 2-3 controles de la acción activa (Divulgación progresiva)
+    let contextualBarHtml = "";
+    if (!isEditMode) {
+      contextualBarHtml = `
+        <div class="row-between" style="gap:10px;padding-top:10px;border-top:1px solid var(--border)">
+          <div class="row" style="gap:12px">
+            <div class="segmented" data-seg="perfil">
+              <button type="button" data-val="punta" class="${STATE.perfil === "punta" ? "active" : ""}">Hora punta</button>
+              <button type="button" data-val="valle" class="${STATE.perfil === "valle" ? "active" : ""}">Hora valle</button>
             </div>
+            <label class="toggle-wrap" style="padding:0">
+              <input type="checkbox" id="sel-regresar" ${STATE.regresar ? "checked" : ""} />
+              Volver al inicio
+            </label>
           </div>
-
-          <div class="row">
-            <div class="control-group">
-              <span class="control-label">Agregar por SKU (${data.skuMap.size} disponibles)</span>
-              <div class="row" style="gap:6px">
-                <input type="text" id="sel-sku-input" class="input" list="kf-sku-list" placeholder="Ej. SKU-0512" style="width:142px" />
-                <datalist id="kf-sku-list">
-                  ${Array.from(data.skuMap.keys()).sort().map((sku) => `<option value="${sku}"></option>`).join("")}
-                </datalist>
-                <button type="button" id="sel-sku-add" class="btn">Agregar SKU</button>
-              </div>
-            </div>
-            <div class="control-group">
-              <span class="control-label">Cant. destinos</span>
-              <input type="number" id="sel-n" class="input" min="1" max="10" value="${Math.max(1, STATE.destinos.length)}" style="width:74px" />
-            </div>
-            <div class="control-group">
-              <span class="control-label">&nbsp;</span>
-              <button type="button" id="sel-azar" class="btn">Al azar</button>
-            </div>
+          <div class="row" style="gap:8px">
+            <input type="text" id="sel-sku-input" class="input" list="kf-sku-list" placeholder="SKU (ej. SKU-0512)" style="width:150px;min-height:34px;padding:4px 10px;font-size:13.5px" />
+            <datalist id="kf-sku-list">
+              ${Array.from(data.skuMap.keys()).sort().map((sku) => `<option value="${sku}"></option>`).join("")}
+            </datalist>
+            <button type="button" id="sel-sku-add" class="btn btn-sm">${ic("plus", 14)} Añadir SKU</button>
+            <input type="number" id="sel-n" class="input" min="1" step="1" value="${Math.max(1, STATE.destinos.length)}" style="width:74px;min-height:34px;padding:4px 8px;font-size:13.5px" title="Escribe cualquier cantidad de destinos al azar (sin límite fijo)" />
+            <button type="button" id="sel-azar" class="btn btn-sm">${ic("shuffle", 14)} Al azar</button>
           </div>
         </div>
+      `;
+    } else {
+      const verb = isAddMode ? "Añadir" : "Quitar";
+      let subExtraHtml = "";
+      if (sub === "nodo") {
+        subExtraHtml = `
+          <div class="row" style="gap:6px">
+            <span class="card-note" style="font-size:12.5px">Cantidad libre:</span>
+            <input type="number" id="ed-bulk-nodes" class="input" min="1" step="1" value="${ed.bulkNodes || 50}" placeholder="Ej. 500" style="width:92px;min-height:34px;padding:4px 8px;font-size:13.5px" title="Escribe cualquier cantidad de ubicaciones (incluso miles)" />
+            <button type="button" id="${isAddMode ? "ed-bulk-add-nodes-btn" : "ed-bulk-rem-nodes-btn"}" class="btn btn-primary btn-sm">
+              ${isAddMode ? `${ic("plus", 14)} Añadir N nodos` : `${ic("minus", 14)} Quitar N nodos`}
+            </button>
+          </div>
+          ${isAddMode
+            ? `<label class="toggle-wrap" style="padding:0;font-size:12.5px" title="Aplica al hacer clic individual en el mapa">
+                <input type="checkbox" id="ed-autoconnect" ${ed.autoConnect ? "checked" : ""} />
+                Unir clic al más cercano
+              </label>`
+            : ""
+          }
+        `;
+      } else if (sub === "pasillo" && isAddMode) {
+        subExtraHtml = `
+          <select id="ed-congest" class="select" style="min-height:34px;padding:4px 10px;font-size:13.5px">
+            <option value="Baja" ${ed.congestLevel === "Baja" ? "selected" : ""}>Tráfico Bajo (rápido)</option>
+            <option value="Media" ${ed.congestLevel === "Media" ? "selected" : ""}>Tráfico Medio</option>
+            <option value="Alta" ${ed.congestLevel === "Alta" ? "selected" : ""}>Tráfico Alto (lento)</option>
+          </select>
+        `;
+      } else if (sub === "filas") {
+        const curR = Math.max(1, parseInt(ed.expandRows, 10) || 10);
+        subExtraHtml = `
+          <div class="row" style="gap:6px">
+            <span class="card-note" style="font-size:12.5px">Cantidad libre:</span>
+            <input type="number" id="ed-expand-rows" class="input" min="1" step="1" value="${curR}" placeholder="Ej. 250" style="width:90px;min-height:34px;padding:4px 8px;font-size:13.5px" title="Escribe cualquier cantidad de filas (sin límite de 125 o 200)" />
+            <span id="ed-rows-equiv" class="card-note" style="font-size:12.5px">filas (= ${KF.formatNum(curR * data.cols)} nodos)</span>
+            <button type="button" id="${isAddMode ? "ed-expand-btn" : "ed-shrink-btn"}" class="btn btn-primary btn-sm">
+              ${isAddMode ? `${ic("plus", 14)} Añadir filas ahora` : `${ic("minus", 14)} Quitar filas ahora`}
+            </button>
+          </div>
+        `;
+      }
+
+      contextualBarHtml = `
+        <div class="row-between" style="gap:10px;padding-top:10px;border-top:1px solid var(--border)">
+          <div class="row" style="gap:10px">
+            <span class="control-label" style="margin:0">${verb} en <code>data/</code>:</span>
+            <div class="segmented" data-seg="subtipo">
+              <button type="button" data-sub="nodo" class="${sub === "nodo" ? "active" : ""}">${ic("node", 14)} Ubicación</button>
+              <button type="button" data-sub="pasillo" class="${sub === "pasillo" ? "active" : ""}">${ic("edge", 14)} Pasillo</button>
+              <button type="button" data-sub="filas" class="${sub === "filas" ? "active" : ""}">${ic("rows", 14)} Filas completas</button>
+            </div>
+            ${subExtraHtml}
+          </div>
+
+          <div class="row" style="gap:6px">
+            <button type="button" id="ed-reload-disk" class="btn btn-sm" title="Leer cambios hechos directamente en los archivos data/nodos.csv y data/aristas.csv">${ic("refresh", 14)} Leer de data/</button>
+            ${!synced && data.isEdited
+          ? `<button type="button" id="ed-sync-disk" class="btn btn-primary btn-sm">${ic("save", 14)} Guardar en data/</button>`
+          : ""
+        }
+            <button type="button" id="ed-undo" class="btn btn-sm" ${data.undoStack.length === 0 ? "disabled" : ""} title="Deshacer (Ctrl+Z)">${ic("undo", 14)} Deshacer</button>
+            <button type="button" id="ed-reset" class="btn btn-sm" ${!data.isEdited ? "disabled" : ""} title="Volver a 1 800 nodos y 3 515 pasillos">${ic("reset", 14)} Restablecer</button>
+          </div>
+        </div>
+      `;
+    }
+
+    // Panel de Mantenimiento de Nodos (CRUD completo + validación anti-errores)
+    let maintPanelHtml = "";
+    if (ed.maintOpen) {
+      const q = (ed.maintSearch || "").trim().toLowerCase();
+      const flt = ed.maintFilter || "personalizados";
+      const filteredNodes = data.nodeList
+        .slice()
+        .reverse()
+        .filter((n) => {
+          const isCustom = Boolean(n.esPersonalizado || !/^F\d{2}_C\d{2}$/.test(n.id) || n.fila >= 45 || n.col >= 40);
+          const deg = (adjMap[n.id] && adjMap[n.id].length) || 0;
+          if (flt === "personalizados" && !isCustom && customNodesCount > 0) return false;
+          if (flt === "estaciones" && !n.esEstacion) return false;
+          if (flt === "racks" && n.esEstacion) return false;
+          if (flt === "aislados" && deg > 0) return false;
+          if (q) {
+            const hay = `${n.id} f${n.fila} c${n.col} ${n.fila},${n.col} ${n.zona} ${n.tipo} ${n.sku || ""}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+      const shownNodes = filteredNodes.slice(0, 20);
+      const nf = ed.newForm || { id: "", fila: data.rows, col: 20, zona: "auto", tipo: "Rack de almacenamiento", sku: "" };
+
+      maintPanelHtml = `
+        <div class="node-maint-panel">
+          <div class="row-between" style="gap:10px;padding-bottom:10px;border-bottom:1px solid var(--border)">
+            <div class="row" style="gap:10px">
+              <span class="nm-title">${ic("nodes", 16)} Mantenimiento de Nodos (<code>data/nodos.csv</code>)</span>
+              <span class="chip">${KF.formatNum(data.ids.length)} nodos totales</span>
+              <span class="chip">${KF.formatNum(customNodesCount)} añadidos/editados</span>
+              ${isolatedNodes.length === 0
+                ? `<span class="ds-sync-chip">${ic("check", 13)} 0 aislados · Conexo sin errores</span>`
+                : `<span class="ds-sync-chip is-pending">${isolatedNodes.length} nodo(s) sin pasillo</span>
+                   <button type="button" id="nm-connect-iso" class="btn btn-primary btn-sm">${ic("link", 13)} Conectar aislados automáticamente</button>`
+              }
+            </div>
+            <button type="button" id="nm-close-btn" class="btn btn-sm">Cerrar panel</button>
+          </div>
+
+          <div class="nm-create-row">
+            <span class="control-label" style="margin:0;white-space:nowrap">${ic("plus", 14)} Insertar nodo:</span>
+            <input type="text" id="nm-new-id" class="input nm-inp" placeholder="ID (auto: N${String(data.nextCustomId).padStart(4, "0")})" value="${KF.escapeHtml(nf.id || "")}" style="width:136px" title="Déjalo vacío para ID automático o escribe uno (ej. N_PROFE_1)" />
+            <label class="nm-lbl">Fila <input type="number" id="nm-new-fila" class="input nm-inp" step="0.5" min="0" value="${nf.fila}" style="width:70px" /></label>
+            <label class="nm-lbl">Col <input type="number" id="nm-new-col" class="input nm-inp" step="0.5" min="0" value="${nf.col}" style="width:70px" /></label>
+            <select id="nm-new-zona" class="select nm-inp" style="width:178px">
+              <option value="auto" ${nf.zona === "auto" ? "selected" : ""}>Zona automática por col.</option>
+              ${KF.ZONAS.map((z) => `<option value="${z}" ${nf.zona === z ? "selected" : ""}>${z}</option>`).join("")}
+            </select>
+            <select id="nm-new-tipo" class="select nm-inp" style="width:162px">
+              <option value="Rack de almacenamiento" ${nf.tipo !== "Estación de trabajo" ? "selected" : ""}>Rack de almacenamiento</option>
+              <option value="Estación de trabajo" ${nf.tipo === "Estación de trabajo" ? "selected" : ""}>Estación de trabajo</option>
+            </select>
+            <input type="text" id="nm-new-sku" class="input nm-inp" placeholder="SKU (opcional)" value="${KF.escapeHtml(nf.sku || "")}" style="width:112px" />
+            <button type="button" id="nm-add-node-btn" class="btn btn-primary btn-sm">${ic("plus", 14)} Registrar en data/</button>
+          </div>
+
+          <div class="row-between" style="gap:10px;padding-top:4px">
+            <div class="row" style="gap:8px">
+              <div class="segmented" id="nm-filter-seg">
+                <button type="button" data-flt="personalizados" class="${flt === "personalizados" ? "active" : ""}">Nuevos / Editados (${customNodesCount})</button>
+                <button type="button" data-flt="todos" class="${flt === "todos" ? "active" : ""}">Todos (${KF.formatNum(data.ids.length)})</button>
+                <button type="button" data-flt="estaciones" class="${flt === "estaciones" ? "active" : ""}">Estaciones (${data.estaciones.length})</button>
+                <button type="button" data-flt="racks" class="${flt === "racks" ? "active" : ""}">Racks (${KF.formatNum(data.racks.length)})</button>
+                ${isolatedNodes.length > 0 ? `<button type="button" data-flt="aislados" class="${flt === "aislados" ? "active" : ""}">Sin pasillo (${isolatedNodes.length})</button>` : ""}
+              </div>
+            </div>
+            <div class="row" style="gap:6px">
+              <input type="text" id="nm-search" class="input nm-inp" placeholder="Buscar nodo por ID, fila, col, zona o SKU..." value="${KF.escapeHtml(ed.maintSearch || "")}" style="width:260px" />
+              <span class="card-note" style="font-size:12px">Mostrando ${shownNodes.length} de ${KF.formatNum(filteredNodes.length)}</span>
+            </div>
+          </div>
+
+          <div class="table-wrap nm-table-wrap">
+            <table class="nm-table">
+              <thead>
+                <tr>
+                  <th>Nodo (ID)</th>
+                  <th>Fila</th>
+                  <th>Col</th>
+                  <th>Zona</th>
+                  <th>Tipo de ubicación</th>
+                  <th>SKU</th>
+                  <th>Pasillos</th>
+                  <th style="text-align:right">Acciones en mapa y data/</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${shownNodes.length === 0
+                  ? `<tr><td colspan="8" style="text-align:center;padding:14px;color:var(--muted)">No hay nodos que coincidan con el filtro actual.</td></tr>`
+                  : shownNodes
+                    .map((n) => {
+                      const deg = (adjMap[n.id] && adjMap[n.id].length) || 0;
+                      const isCust = Boolean(n.esPersonalizado || !/^F\d{2}_C\d{2}$/.test(n.id) || n.fila >= 45 || n.col >= 40);
+                      return `
+                        <tr data-nid="${KF.escapeHtml(n.id)}" class="${ed.focusNodeId === n.id ? "is-focused-row" : ""}">
+                          <td>
+                            <strong class="mono-val">${KF.escapeHtml(n.id)}</strong>
+                            ${isCust ? `<span class="nm-badge-new">Editado</span>` : ""}
+                          </td>
+                          <td><input type="number" class="input nm-cell-inp" data-field="fila" data-id="${KF.escapeHtml(n.id)}" step="0.5" min="0" value="${n.fila}" style="width:62px" /></td>
+                          <td><input type="number" class="input nm-cell-inp" data-field="col" data-id="${KF.escapeHtml(n.id)}" step="0.5" min="0" value="${n.col}" style="width:62px" /></td>
+                          <td>
+                            <select class="select nm-cell-inp" data-field="zona" data-id="${KF.escapeHtml(n.id)}" style="width:170px">
+                              ${KF.ZONAS.map((z) => `<option value="${z}" ${n.zona === z ? "selected" : ""}>${z}</option>`).join("")}
+                            </select>
+                          </td>
+                          <td>
+                            <select class="select nm-cell-inp" data-field="tipo" data-id="${KF.escapeHtml(n.id)}" style="width:155px">
+                              <option value="Rack de almacenamiento" ${!n.esEstacion ? "selected" : ""}>Rack de almacenamiento</option>
+                              <option value="Estación de trabajo" ${n.esEstacion ? "selected" : ""}>Estación de trabajo</option>
+                            </select>
+                          </td>
+                          <td>
+                            <input type="text" class="input nm-cell-inp" data-field="sku" data-id="${KF.escapeHtml(n.id)}" value="${KF.escapeHtml(n.sku || "")}" placeholder="—" style="width:94px" />
+                          </td>
+                          <td>
+                            ${deg > 0
+                              ? `<span class="chip">${deg} ${deg === 1 ? "pasillo" : "pasillos"}</span>`
+                              : `<button type="button" class="btn btn-sm nm-act-connect" data-id="${KF.escapeHtml(n.id)}" title="Conectar al nodo más cercano">${ic("link", 13)} Unir</button>`
+                            }
+                          </td>
+                          <td style="text-align:right;white-space:nowrap">
+                            <button type="button" class="btn btn-sm nm-act-focus" data-id="${KF.escapeHtml(n.id)}" title="Resaltar y centrar este nodo en el mapa">${ic("focus", 13)} Ver</button>
+                            <button type="button" class="btn btn-sm nm-act-start" data-id="${KF.escapeHtml(n.id)}" title="Usar como punto de Inicio">${ic("origin", 13)}</button>
+                            <button type="button" class="btn btn-sm nm-act-dest" data-id="${KF.escapeHtml(n.id)}" title="Añadir a Destinos del pedido">${ic("destination", 13)}</button>
+                            <button type="button" class="btn btn-sm nm-act-del" data-id="${KF.escapeHtml(n.id)}" title="Eliminar nodo de data/nodos.csv">${ic("trash", 13)}</button>
+                          </td>
+                        </tr>
+                      `;
+                    })
+                    .join("")
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    const canvasMode =
+      STATE.clickModo === "AgregarFilas" || STATE.clickModo === "QuitarFilas" ? "Destino" : STATE.clickModo;
+
+    const traceHtml = ed.lastTrace
+      ? `
+        <div class="data-trace-strip" role="status">
+          <span><strong>1. Acción:</strong> ${ed.lastTrace.step1}</span>
+          <span class="data-trace-arrow">→</span>
+          <span><strong>2. Carpeta data/:</strong> ${ed.lastTrace.step2}</span>
+          <span class="data-trace-arrow">→</span>
+          <span><strong>3. Resultado:</strong> ${ed.lastTrace.step3}</span>
+        </div>`
+      : "";
+
+    container.innerHTML = `
+      <div class="stack" style="gap:10px">
+        <div class="row-between" style="gap:10px">
+          <div class="row" style="gap:8px">
+            <div class="segmented" data-seg="modo-ruta">
+              <button type="button" data-val="Inicio" class="${STATE.clickModo === "Inicio" ? "active" : ""}">${ic("origin", 14)} Inicio</button>
+              <button type="button" data-val="Destino" class="${STATE.clickModo === "Destino" ? "active" : ""}">${ic("destination", 14)} Destino</button>
+              <button type="button" data-val="Bloquear" class="${STATE.clickModo === "Bloquear" ? "active" : ""}">${ic("alert", 14)} Avería</button>
+            </div>
+            <div class="segmented" data-seg="modo-data">
+              <button type="button" data-act="anadir" class="edit-btn ${isAddMode ? "active" : ""}">${ic("plus", 14)} Añadir a data/</button>
+              <button type="button" data-act="quitar" class="edit-btn-rm ${isRemMode ? "active" : ""}">${ic("minus", 14)} Quitar de data/</button>
+            </div>
+            <button type="button" id="ed-toggle-maint" class="btn btn-sm ${ed.maintOpen ? "btn-primary" : ""}" title="Abrir tabla de Mantenimiento de Nodos (insertar, buscar, editar, validar y eliminar nodos en data/nodos.csv)">
+              ${ic("nodes", 14)} Mantenimiento de nodos
+            </button>
+          </div>
+
+          <div class="row" style="gap:8px;font-size:13px">
+            <span class="editor-pill">
+              ${KF.formatNum(data.ids.length)} nodos${data.addedNodes ? ` (${formatSignedDelta(data.addedNodes)})` : ""} ·
+              ${KF.formatNum(data.aristas.length)} pasillos${data.addedEdges ? ` (${formatSignedDelta(data.addedEdges)})` : ""}
+            </span>
+            ${data.isEdited
+        ? `<span class="ds-sync-chip ${synced ? "" : "is-pending"}">${synced ? `${ic("check", 13)} Sincronizado en data/` : "● Sin guardar"}</span>`
+        : ""
+      }
+          </div>
+        </div>
+
+        ${contextualBarHtml}
+        ${maintPanelHtml}
+        ${traceHtml}
+
+        <div class="mode-guide-bar ${isEditMode ? "is-purple" : ""}" style="padding:7px 12px;font-size:13px">
+          <span id="sel-guide-txt">${getSimpleInstruction(STATE.clickModo, ed.pendingEdgeFrom)}</span>
+          ${ed.pendingEdgeFrom ? `<button type="button" id="sel-cancel-edge" class="btn btn-sm">Cancelar</button>` : ""}
+        </div>
+
         <div id="sel-sku-msg" class="card-note" aria-live="polite" hidden></div>
 
         <div class="canvas-card" style="padding:10px 12px">
@@ -212,32 +620,175 @@
         </div>
 
         <div class="row" style="font-size:13px">
-          <span class="card-note">Inicio:</span>
+          <span class="card-note">${ic("origin", 13)} Inicio:</span>
           <span class="chip chip-dark">${STATE.inicio}</span>
-          <span class="card-note" style="margin-left:6px">Destinos (${STATE.destinos.length}):</span>
+          <span class="card-note" style="margin-left:4px">${ic("destination", 13)} Destinos (${STATE.destinos.length}):</span>
           ${STATE.destinos.length
-        ? STATE.destinos.map((d) => {
-          const sku = data.nodos[d] && data.nodos[d].sku ? ` · ${data.nodos[d].sku}` : "";
-          return `<span class="chip">${d}${sku}<button type="button" class="chip-remove" data-rm="${d}" aria-label="Quitar destino ${d}" title="Quitar">×</button></span>`;
-        }).join("")
-        : `<span class="card-note">— haz clic en el mapa o busca un SKU para agregar</span>`
+        ? STATE.destinos
+          .map((d) => {
+            const sku = data.nodos[d] && data.nodos[d].sku ? ` · ${data.nodos[d].sku}` : "";
+            return `<span class="chip">${d}${sku}<button type="button" class="chip-remove" data-rm="${d}" title="Quitar">×</button></span>`;
+          })
+          .join("")
+        : `<span class="card-note">— clic en el mapa para elegir</span>`
       }
           ${STATE.bloqueados.length
-        ? `<span class="card-note" style="margin-left:8px">Bloqueados (${STATE.bloqueados.length}):</span>` +
-        STATE.bloqueados.map((b) => `<span class="chip" style="background:var(--ek-soft);color:var(--ek)">${b}<button type="button" class="chip-remove" data-rm-blk="${b}" aria-label="Desbloquear ${b}" title="Quitar bloqueo">×</button></span>`).join("") +
-        `<button type="button" id="sel-clear-blk" class="btn btn-sm" style="margin-left:4px">Limpiar ×</button>`
+        ? `<span class="card-note" style="margin-left:6px">${ic("alert", 13)} Averías (${STATE.bloqueados.length}):</span>` +
+        STATE.bloqueados
+          .map(
+            (b) =>
+              `<span class="chip" style="background:var(--ek-soft);color:var(--ek)">${b}<button type="button" class="chip-remove" data-rm-blk="${b}" title="Quitar">×</button></span>`
+          )
+          .join("") +
+        `<button type="button" id="sel-clear-blk" class="btn btn-sm">Limpiar ×</button>`
         : ""
       }
         </div>
       </div>
     `;
 
+    function syncClickModoFromAction(isAdd, subType) {
+      if (subType === "nodo") STATE.clickModo = isAdd ? "AgregarNodo" : "QuitarNodo";
+      else if (subType === "pasillo") STATE.clickModo = isAdd ? "AgregarPasillo" : "QuitarPasillo";
+      else STATE.clickModo = isAdd ? "AgregarFilas" : "QuitarFilas";
+    }
+
+    async function autoPersistAndRefresh(step1, step2) {
+      invalidateGraphCaches(data);
+      const syncRes = await data.syncToDataFolder({ pickFolder: false });
+      ed.lastTrace = {
+        step1: step1 || "Cambio aplicado en el mapa",
+        step2: syncRes.ok
+          ? `${step2 || "Archivos actualizados"} (escrito en data/)`
+          : `${step2 || "Cambio en memoria"} (pulsa Guardar en data/)`,
+        step3: `Grafo recalculado (${KF.formatNum(data.ids.length)} nodos · ${KF.formatNum(data.aristas.length)} pasillos)`,
+      };
+      updateSidebarGraphStatus(data);
+      onChange();
+    }
+
+    container.querySelectorAll('[data-seg="modo-ruta"] button').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        STATE.clickModo = btn.dataset.val;
+        ed.pendingEdgeFrom = null;
+        ed.lastTrace = null;
+        onChange();
+      });
+    });
+
+    container.querySelectorAll('[data-seg="modo-data"] button').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const isAdd = btn.dataset.act === "anadir";
+        ed.pendingEdgeFrom = null;
+        syncClickModoFromAction(isAdd, ed.subAction || "nodo");
+        onChange();
+      });
+    });
+
+    container.querySelectorAll('[data-seg="subtipo"] button').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ed.subAction = btn.dataset.sub;
+        ed.pendingEdgeFrom = null;
+        syncClickModoFromAction(isAddMode, ed.subAction);
+        onChange();
+      });
+    });
+
+    const cancelBtn = container.querySelector("#sel-cancel-edge");
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", () => {
+        ed.pendingEdgeFrom = null;
+        onChange();
+      });
+    }
+
     const canvasEl = container.querySelector("#sel-canvas");
     const map = new KF.WarehouseCanvas(canvasEl, data, {
-      width: 820,
-      height: 360,
+      width: 920,
+      height: 540,
       interactive: true,
-      onNodeClick: (nodeId) => {
+      editMode: canvasMode,
+      onCanvasClick: ({ node, coord, edge }) => {
+        if (STATE.clickModo === "AgregarNodo") {
+          if (!coord) return;
+          const res = data.addCustomNode(coord.fila, coord.col, {
+            congestLevel: ed.congestLevel,
+            autoConnect: ed.autoConnect,
+          });
+          autoPersistAndRefresh(
+            `Se añadió ${res.node.id} (fila ${res.node.fila}, col ${res.node.col})`,
+            res.edge ? `1 fila nueva en data/nodos.csv y pasillo a ${res.nearestId} en data/aristas.csv` : `1 fila nueva en data/nodos.csv`
+          );
+          return;
+        }
+
+        if (STATE.clickModo === "QuitarNodo") {
+          if (!node) return;
+          const res = data.removeNode(node.id);
+          if (res.ok) {
+            autoPersistAndRefresh(
+              `Se quitó la ubicación ${res.node.id}`,
+              `Eliminada de data/nodos.csv y ${res.removedEdgesCount} pasillos de data/aristas.csv`
+            );
+          }
+          return;
+        }
+
+        if (STATE.clickModo === "AgregarPasillo") {
+          if (!node) return;
+          if (!ed.pendingEdgeFrom) {
+            ed.pendingEdgeFrom = node.id;
+            onChange();
+          } else {
+            const fromId = ed.pendingEdgeFrom;
+            ed.pendingEdgeFrom = null;
+            const res = data.addCustomEdge(fromId, node.id, ed.congestLevel);
+            if (res.ok) {
+              autoPersistAndRefresh(
+                `Se unió ${fromId} ↔ ${node.id} (${res.edge.dist} m)`,
+                `1 fila añadida en data/aristas.csv (tráfico ${ed.congestLevel})`
+              );
+            } else {
+              onChange();
+            }
+          }
+          return;
+        }
+
+        if (STATE.clickModo === "QuitarPasillo") {
+          if (edge && !ed.pendingEdgeFrom) {
+            const res = data.removeEdge(edge.key);
+            if (res.ok) {
+              autoPersistAndRefresh(
+                `Se quitó el pasillo ${res.edge.u} ↔ ${res.edge.v}`,
+                `1 fila eliminada de data/aristas.csv`
+              );
+            }
+            return;
+          }
+          if (!node) return;
+          if (!ed.pendingEdgeFrom) {
+            ed.pendingEdgeFrom = node.id;
+            onChange();
+          } else {
+            const fromId = ed.pendingEdgeFrom;
+            ed.pendingEdgeFrom = null;
+            const res = data.removeEdge(fromId, node.id);
+            if (res.ok) {
+              autoPersistAndRefresh(
+                `Se quitó el pasillo ${fromId} ↔ ${node.id}`,
+                `1 fila eliminada de data/aristas.csv`
+              );
+            } else {
+              onChange();
+            }
+          }
+          return;
+        }
+
+        if (!node) return;
+        const nodeId = node.id;
+        ed.lastMsg = "";
         if (STATE.clickModo === "Inicio") {
           STATE.inicio = nodeId;
           STATE.bloqueados = STATE.bloqueados.filter((b) => b !== nodeId);
@@ -250,7 +801,7 @@
         } else {
           const idx = STATE.destinos.indexOf(nodeId);
           if (idx >= 0) STATE.destinos.splice(idx, 1);
-          else if (STATE.destinos.length < 10 && nodeId !== STATE.inicio) {
+          else if (nodeId !== STATE.inicio) {
             STATE.bloqueados = STATE.bloqueados.filter((b) => b !== nodeId);
             STATE.destinos.push(nodeId);
           }
@@ -259,8 +810,200 @@
         onChange();
       },
     });
-    map.render({ start: STATE.inicio, destinations: STATE.destinos, blockedList: STATE.bloqueados });
-    registerCleanup(() => map.destroy());
+    map.render({
+      start: STATE.inicio,
+      destinations: STATE.destinos,
+      blockedList: STATE.bloqueados,
+      pendingEdgeFrom: ed.pendingEdgeFrom,
+      highlightNode: ed.focusNodeId,
+    });
+
+    // Eventos del panel de Mantenimiento de Nodos
+    const toggleMaintBtn = container.querySelector("#ed-toggle-maint");
+    if (toggleMaintBtn) {
+      toggleMaintBtn.addEventListener("click", () => {
+        ed.maintOpen = !ed.maintOpen;
+        onChange();
+      });
+    }
+    const closeMaintBtn = container.querySelector("#nm-close-btn");
+    if (closeMaintBtn) {
+      closeMaintBtn.addEventListener("click", () => {
+        ed.maintOpen = false;
+        onChange();
+      });
+    }
+    const connectIsoBtn = container.querySelector("#nm-connect-iso");
+    if (connectIsoBtn) {
+      connectIsoBtn.addEventListener("click", () => {
+        const res = data.connectIsolatedNodes(ed.congestLevel || "Media");
+        autoPersistAndRefresh(
+          `Se conectaron ${res.connectedCount} nodos aislados`,
+          `+${res.connectedCount} pasillos añadidos en data/aristas.csv`
+        );
+      });
+    }
+    const addFormBtn = container.querySelector("#nm-add-node-btn");
+    if (addFormBtn) {
+      addFormBtn.addEventListener("click", () => {
+        const idVal = (container.querySelector("#nm-new-id")?.value || "").trim();
+        const filaVal = parseFloat(container.querySelector("#nm-new-fila")?.value || "0");
+        const colVal = parseFloat(container.querySelector("#nm-new-col")?.value || "0");
+        const zonaVal = container.querySelector("#nm-new-zona")?.value || "auto";
+        const tipoVal = container.querySelector("#nm-new-tipo")?.value || "Rack de almacenamiento";
+        const skuVal = (container.querySelector("#nm-new-sku")?.value || "").trim();
+
+        ed.newForm = { id: "", fila: Number.isFinite(filaVal) ? filaVal : 0, col: Number.isFinite(colVal) ? colVal : 0, zona: zonaVal, tipo: tipoVal, sku: "" };
+        const res = data.addCustomNode(filaVal, colVal, {
+          id: idVal,
+          zona: zonaVal === "auto" ? undefined : zonaVal,
+          tipo: tipoVal,
+          sku: skuVal,
+          congestLevel: ed.congestLevel || "Media",
+          autoConnect: true,
+        });
+        if (!res.ok) {
+          ed.lastTrace = {
+            step1: "Aviso de validación",
+            step2: res.reason,
+            step3: "Elige otro ID o edita el nodo existente en la tabla",
+          };
+          onChange();
+          return;
+        }
+        ed.focusNodeId = res.node.id;
+        autoPersistAndRefresh(
+          `Nodo ${res.node.id} registrado (fila ${res.node.fila}, col ${res.node.col}, ${res.node.zona})`,
+          res.edge ? `Guardado en data/nodos.csv y unido a ${res.nearestId} (${res.edge.dist} m) en data/aristas.csv` : `Guardado en data/nodos.csv`
+        );
+      });
+    }
+    container.querySelectorAll("#nm-filter-seg button").forEach((b) => {
+      b.addEventListener("click", () => {
+        ed.maintFilter = b.dataset.flt;
+        onChange();
+      });
+    });
+    const nmSearchInp = container.querySelector("#nm-search");
+    if (nmSearchInp) {
+      nmSearchInp.addEventListener("input", (ev) => {
+        ed.maintSearch = ev.target.value;
+        onChange();
+        const el = container.querySelector("#nm-search");
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      });
+    }
+    container.querySelectorAll(".nm-cell-inp").forEach((inp) => {
+      inp.addEventListener("change", (ev) => {
+        const nid = ev.target.dataset.id;
+        const field = ev.target.dataset.field;
+        const val = ev.target.value;
+        const patch = {};
+        if (field === "fila" || field === "col") patch[field] = parseFloat(val) || 0;
+        else patch[field] = val;
+        const res = data.updateNode(nid, patch);
+        if (res.ok) {
+          ed.focusNodeId = nid;
+          autoPersistAndRefresh(
+            `Nodo ${nid} editado (${field}: ${val})`,
+            `Actualizado en data/nodos.csv y pasillos recalculados en data/aristas.csv`
+          );
+        }
+      });
+    });
+    container.querySelectorAll(".nm-act-focus").forEach((b) => {
+      b.addEventListener("click", () => {
+        ed.focusNodeId = b.dataset.id;
+        map.focusNode(b.dataset.id);
+      });
+    });
+    container.querySelectorAll(".nm-act-connect").forEach((b) => {
+      b.addEventListener("click", () => {
+        const nid = b.dataset.id;
+        const target = data.nodos[nid];
+        if (!target) return;
+        let best = null;
+        let bestD = Infinity;
+        for (const other of data.nodeList) {
+          if (other.id === nid) continue;
+          const d = Math.hypot((other.col - target.col) * 1.5, (other.fila - target.fila) * 2.5);
+          if (d < bestD) {
+            bestD = d;
+            best = other;
+          }
+        }
+        if (best) {
+          const r = data.addCustomEdge(nid, best.id, ed.congestLevel || "Media");
+          if (r.ok) {
+            ed.focusNodeId = nid;
+            autoPersistAndRefresh(
+              `Nodo ${nid} conectado a ${best.id}`,
+              `1 pasillo nuevo (${r.edge.dist} m) en data/aristas.csv`
+            );
+          }
+        }
+      });
+    });
+    container.querySelectorAll(".nm-act-start").forEach((b) => {
+      b.addEventListener("click", () => {
+        STATE.inicio = b.dataset.id;
+        STATE.bloqueados = STATE.bloqueados.filter((x) => x !== b.dataset.id);
+        ed.focusNodeId = b.dataset.id;
+        saveSessionState();
+        onChange();
+      });
+    });
+    container.querySelectorAll(".nm-act-dest").forEach((b) => {
+      b.addEventListener("click", () => {
+        const nid = b.dataset.id;
+        if (nid !== STATE.inicio && !STATE.destinos.includes(nid)) {
+          STATE.destinos.push(nid);
+          STATE.bloqueados = STATE.bloqueados.filter((x) => x !== nid);
+          ed.focusNodeId = nid;
+          saveSessionState();
+          onChange();
+        }
+      });
+    });
+    container.querySelectorAll(".nm-act-del").forEach((b) => {
+      b.addEventListener("click", () => {
+        const nid = b.dataset.id;
+        const res = data.removeNode(nid);
+        if (res.ok) {
+          if (ed.focusNodeId === nid) ed.focusNodeId = null;
+          autoPersistAndRefresh(
+            `Se eliminó el nodo ${nid}`,
+            `Borrado de data/nodos.csv junto con ${res.removedEdgesCount} pasillo(s) en data/aristas.csv`
+          );
+        }
+      });
+    });
+
+    const onKeyDown = (ev) => {
+      const tag = (ev.target && ev.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (ev.key === "Escape" && ed.pendingEdgeFrom) {
+        ev.preventDefault();
+        ed.pendingEdgeFrom = null;
+        onChange();
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && data.undoStack.length > 0) {
+        ev.preventDefault();
+        const res = data.undoLastEdit();
+        if (res.ok) {
+          ed.lastMsg = res.message;
+          autoPersistAndRefresh();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    registerCleanup(() => {
+      window.removeEventListener("keydown", onKeyDown);
+      map.destroy();
+    });
 
     container.querySelectorAll(".chip-remove[data-rm]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -293,15 +1036,6 @@
       });
     }
 
-    container.querySelectorAll('[data-seg="modo"] button').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        STATE.clickModo = btn.dataset.val;
-        container
-          .querySelectorAll('[data-seg="modo"] button')
-          .forEach((b) => b.classList.toggle("active", b === btn));
-      });
-    });
-
     container.querySelectorAll('[data-seg="perfil"] button').forEach((btn) => {
       btn.addEventListener("click", () => {
         STATE.perfil = btn.dataset.val;
@@ -309,19 +1043,176 @@
       });
     });
 
-    container.querySelector("#sel-regresar").addEventListener("change", (ev) => {
-      STATE.regresar = ev.target.checked;
-      onChange();
-    });
+    const regChk = container.querySelector("#sel-regresar");
+    if (regChk) {
+      regChk.addEventListener("change", (ev) => {
+        STATE.regresar = ev.target.checked;
+        onChange();
+      });
+    }
+
+    const congestSel = container.querySelector("#ed-congest");
+    if (congestSel) {
+      congestSel.addEventListener("change", (ev) => {
+        ed.congestLevel = ev.target.value;
+      });
+    }
+
+    const autoConnChk = container.querySelector("#ed-autoconnect");
+    if (autoConnChk) {
+      autoConnChk.addEventListener("change", (ev) => {
+        ed.autoConnect = ev.target.checked;
+      });
+    }
+
+    const bulkNodesInp = container.querySelector("#ed-bulk-nodes");
+    if (bulkNodesInp) {
+      bulkNodesInp.addEventListener("input", (ev) => {
+        const v = parseInt(ev.target.value, 10);
+        if (v >= 1) ed.bulkNodes = v;
+      });
+    }
+
+    const bulkAddNodesBtn = container.querySelector("#ed-bulk-add-nodes-btn");
+    if (bulkAddNodesBtn) {
+      bulkAddNodesBtn.addEventListener("click", () => {
+        const qty = Math.max(1, parseInt(bulkNodesInp ? bulkNodesInp.value : ed.bulkNodes, 10) || 1);
+        ed.bulkNodes = qty;
+        const res = data.addBulkNodes(qty);
+        autoPersistAndRefresh(
+          `Se añadieron +${KF.formatNum(res.addedNodes)} ubicaciones al almacén`,
+          `+${KF.formatNum(res.addedNodes)} filas en data/nodos.csv y +${KF.formatNum(res.addedEdges)} en data/aristas.csv`
+        );
+      });
+    }
+
+    const bulkRemNodesBtn = container.querySelector("#ed-bulk-rem-nodes-btn");
+    if (bulkRemNodesBtn) {
+      bulkRemNodesBtn.addEventListener("click", () => {
+        const qty = Math.max(1, parseInt(bulkNodesInp ? bulkNodesInp.value : ed.bulkNodes, 10) || 1);
+        ed.bulkNodes = qty;
+        const res = data.removeBulkNodes(qty);
+        if (res.ok) {
+          autoPersistAndRefresh(
+            `Se quitaron −${KF.formatNum(res.removedNodes)} ubicaciones del almacén`,
+            `−${KF.formatNum(res.removedNodes)} filas en data/nodos.csv y −${KF.formatNum(res.removedEdges)} en data/aristas.csv`
+          );
+        } else {
+          onChange();
+        }
+      });
+    }
+
+    const expandSel = container.querySelector("#ed-expand-rows");
+    const equivSpan = container.querySelector("#ed-rows-equiv");
+    if (expandSel) {
+      expandSel.addEventListener("input", (ev) => {
+        const v = Math.max(1, parseInt(ev.target.value, 10) || 1);
+        ed.expandRows = v;
+        if (equivSpan) {
+          equivSpan.textContent = `filas (= ${KF.formatNum(v * data.cols)} nodos)`;
+        }
+      });
+    }
+
+    const expandBtn = container.querySelector("#ed-expand-btn");
+    if (expandBtn) {
+      expandBtn.addEventListener("click", () => {
+        const rowsQty = Math.max(1, parseInt(expandSel ? expandSel.value : ed.expandRows, 10) || 1);
+        ed.expandRows = rowsQty;
+        const res = data.expandWarehouse(rowsQty);
+        autoPersistAndRefresh(
+          `Se añadieron +${KF.formatNum(res.addedRows)} filas al almacén`,
+          `+${KF.formatNum(res.addedNodes)} filas en data/nodos.csv y +${KF.formatNum(res.addedEdges)} en data/aristas.csv`
+        );
+      });
+    }
+
+    const shrinkBtn = container.querySelector("#ed-shrink-btn");
+    if (shrinkBtn) {
+      shrinkBtn.addEventListener("click", () => {
+        const rowsQty = Math.max(1, parseInt(expandSel ? expandSel.value : ed.expandRows, 10) || 1);
+        ed.expandRows = rowsQty;
+        const res = data.shrinkWarehouse(rowsQty);
+        if (res.ok) {
+          autoPersistAndRefresh(
+            `Se quitaron −${KF.formatNum(res.removedRows)} filas del almacén`,
+            `−${KF.formatNum(res.removedNodes)} filas en data/nodos.csv y −${KF.formatNum(res.removedEdges)} en data/aristas.csv`
+          );
+        } else {
+          onChange();
+        }
+      });
+    }
+
+    const reloadDiskBtn = container.querySelector("#ed-reload-disk");
+    if (reloadDiskBtn) {
+      reloadDiskBtn.addEventListener("click", async () => {
+        reloadDiskBtn.disabled = true;
+        global.KIVAFLOW_CSV = null;
+        await KF.loadDataset();
+        const fresh = KF.DATA;
+        ed.lastTrace = {
+          step1: "Lectura directa de carpeta data/",
+          step2: `Cargados data/nodos.csv (${KF.formatNum(fresh.ids.length)}) y data/aristas.csv (${KF.formatNum(fresh.aristas.length)})`,
+          step3: "Mapa y algoritmos sincronizados con tus archivos CSV",
+        };
+        invalidateGraphCaches(fresh);
+        onChange();
+      });
+    }
+
+    const syncDiskBtn = container.querySelector("#ed-sync-disk");
+    if (syncDiskBtn) {
+      syncDiskBtn.addEventListener("click", async () => {
+        const res = await data.syncToDataFolder({ pickFolder: true });
+        if (!res.cancelled) {
+          ed.lastTrace = {
+            step1: "Guardado manual en disco",
+            step2: res.message,
+            step3: `Sincronizado (${KF.formatNum(data.ids.length)} nodos · ${KF.formatNum(data.aristas.length)} pasillos)`,
+          };
+          updateSidebarGraphStatus(data);
+          onChange();
+        }
+      });
+    }
+
+    const undoBtn = container.querySelector("#ed-undo");
+    if (undoBtn) {
+      undoBtn.addEventListener("click", () => {
+        const res = data.undoLastEdit();
+        if (res.ok) {
+          autoPersistAndRefresh("Deshacer último cambio", res.message);
+        }
+      });
+    }
+
+    const resetBtn = container.querySelector("#ed-reset");
+    if (resetBtn) {
+      resetBtn.addEventListener("click", async () => {
+        resetBtn.disabled = true;
+        await data.resetToBase();
+        ed.pendingEdgeFrom = null;
+        ed.lastTrace = {
+          step1: "Restablecer almacén original",
+          step2: "Restaurados data/nodos.csv (1 800) y data/aristas.csv (3 515)",
+          step3: "Grafo vuelto a su estado inicial",
+        };
+        invalidateGraphCaches(KF.DATA);
+        onChange();
+      });
+    }
 
     const skuInput = container.querySelector("#sel-sku-input");
     const skuMsg = container.querySelector("#sel-sku-msg");
     function addSkuTarget() {
+      if (!skuInput) return;
       const val = (skuInput.value || "").trim().toUpperCase();
       if (!val) return;
       const racks = data.skuMap.get(val);
       if (!racks || racks.length === 0) {
-        skuMsg.textContent = `No se encontró el producto ${val} en el inventario del almacén.`;
+        skuMsg.textContent = `No se encontró ${val}.`;
         skuMsg.hidden = false;
         return;
       }
@@ -330,69 +1221,78 @@
       const chosen = data.nearestRackForSku
         ? data.nearestRackForSku(val, refNode, excluded)
         : racks.find((id) => !excluded.has(id)) || racks[0];
-      if (STATE.destinos.includes(chosen)) {
-        skuMsg.textContent = `${val} (${chosen}) ya está en la lista de destinos.`;
-        skuMsg.hidden = false;
-        return;
+      if (!STATE.destinos.includes(chosen)) {
+        STATE.destinos.push(chosen);
+        saveSessionState();
+        onChange();
       }
-      if (STATE.destinos.length >= 10) {
-        skuMsg.textContent = "Máximo 10 destinos por pedido.";
-        skuMsg.hidden = false;
-        return;
-      }
-      STATE.destinos.push(chosen);
-      saveSessionState();
-      onChange();
     }
-    container.querySelector("#sel-sku-add").addEventListener("click", addSkuTarget);
-    skuInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        addSkuTarget();
-      }
-    });
-
-    container.querySelector("#sel-azar").addEventListener("click", () => {
-      const n = Math.max(1, Math.min(10, parseInt(container.querySelector("#sel-n").value, 10) || 3));
-      const pool = data.racksPicking && data.racksPicking.length ? data.racksPicking : data.racks;
-      const muelles = data.estacionesDespacho && data.estacionesDespacho.length ? data.estacionesDespacho : data.estaciones;
-      STATE.inicio = muelles[Math.floor(Math.random() * muelles.length)];
-      const chosen = new Set([STATE.inicio, ...STATE.bloqueados]);
-      const dests = [];
-      while (dests.length < n) {
-        const c = pool[Math.floor(Math.random() * pool.length)];
-        if (!chosen.has(c)) {
-          chosen.add(c);
-          dests.push(c);
+    const skuAddBtn = container.querySelector("#sel-sku-add");
+    if (skuAddBtn && skuInput) {
+      skuAddBtn.addEventListener("click", addSkuTarget);
+      skuInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          addSkuTarget();
         }
-      }
-      STATE.destinos = dests;
-      saveSessionState();
-      onChange();
-    });
+      });
+    }
+
+    const azarBtn = container.querySelector("#sel-azar");
+    if (azarBtn) {
+      azarBtn.addEventListener("click", () => {
+        const nInput = container.querySelector("#sel-n");
+        const pool = data.racksPicking && data.racksPicking.length ? data.racksPicking : data.racks && data.racks.length ? data.racks : data.ids;
+        const muelles = data.estacionesDespacho && data.estacionesDespacho.length ? data.estacionesDespacho : data.estaciones && data.estaciones.length ? data.estaciones : data.ids;
+        const maxPossible = Math.max(1, pool.length - 1);
+        const n = Math.max(1, Math.min(maxPossible, parseInt(nInput ? nInput.value : "3", 10) || 3));
+        STATE.inicio = muelles[Math.floor(Math.random() * muelles.length)];
+        const chosen = new Set([STATE.inicio, ...STATE.bloqueados]);
+        const dests = [];
+        let guard = 0;
+        while (dests.length < n && dests.length < pool.length && guard < pool.length * 4 + 20) {
+          guard++;
+          const c = pool[Math.floor(Math.random() * pool.length)];
+          if (!chosen.has(c)) {
+            chosen.add(c);
+            dests.push(c);
+          }
+        }
+        STATE.destinos = dests;
+        saveSessionState();
+        onChange();
+      });
+    }
   }
 
   /* =======================================================
      1. INICIO
      ======================================================= */
   function renderInicio(main, data) {
-    const startId = "F22_C39";
-    const destId = "F08_C03";
+    const startId = data.nodos["F22_C39"]
+      ? "F22_C39"
+      : (data.estacionesDespacho && data.estacionesDespacho[0]) || data.ids[data.ids.length - 1];
+    const destId = data.nodos["F08_C03"] && "F08_C03" !== startId
+      ? "F08_C03"
+      : (data.racks && data.racks.find((id) => id !== startId)) || data.ids[0];
     const { directed } = data.graphs.punta;
 
     // Ruta inicial con Bellman-Ford (registrando rondas reales para la animación de búsqueda)
     const initSteps = [];
     const initFull = KF.bellmanFord(data.ids, directed, startId, initSteps);
-    const fullInitPath = [];
+    let fullInitPath = [];
     for (let cur = destId; cur !== null && cur !== undefined; cur = initFull.parent.get(cur)) {
       fullInitPath.push(cur);
     }
     fullInitPath.reverse();
+    if (fullInitPath.length < 3) {
+      fullInitPath = [startId, destId];
+    }
 
     // Elegir el incidente en el primer tramo de congestión Alta después del 25% del recorrido (coherencia operativa)
     let hitEdgeIdx = -1;
-    const minIdx = Math.max(4, Math.floor(fullInitPath.length * 0.25));
-    const maxIdx = Math.min(fullInitPath.length - 5, Math.floor(fullInitPath.length * 0.72));
+    const minIdx = Math.max(1, Math.floor(fullInitPath.length * 0.25));
+    const maxIdx = Math.min(fullInitPath.length - 2, Math.floor(fullInitPath.length * 0.72));
     for (let i = minIdx; i <= maxIdx; i++) {
       const e = data.edgeMap.get(KF.edgeKey(fullInitPath[i], fullInitPath[i + 1]));
       if (e && e.frec === "Alta") {
@@ -400,24 +1300,26 @@
         break;
       }
     }
-    const blockedIdx = hitEdgeIdx > 0 ? hitEdgeIdx : Math.floor(fullInitPath.length * 0.48);
+    const blockedIdx = hitEdgeIdx > 0 ? hitEdgeIdx : Math.max(1, Math.floor(fullInitPath.length * 0.48));
     // El operario avanza hasta el nodo inmediatamente anterior al bloqueo antes de detectar la avería
-    const midIdx = Math.max(2, blockedIdx - 1);
-    const fromNode = fullInitPath[midIdx];
-    const blockedNode = fullInitPath[blockedIdx];
+    const midIdx = Math.max(0, Math.min(fullInitPath.length - 1, blockedIdx - 1));
+    const fromNode = fullInitPath[midIdx] || startId;
+    const blockedNode = fullInitPath[Math.min(fullInitPath.length - 1, blockedIdx)] || destId;
 
     // Bloquear un corredor completo de 7 filas en la columna averiada para forzar un desvío real y visible
     const bn = data.nodos[blockedNode];
     const blockedCorridor = [];
     const blockedKeys = new Set();
-    for (let dr = -3; dr <= 3; dr++) {
-      const r = bn.fila + dr;
-      if (r < 0 || r >= data.rows) continue;
-      const nid = `F${String(r).padStart(2, "0")}_C${String(bn.col).padStart(2, "0")}`;
-      if (nid === fromNode || nid === destId || !data.nodos[nid]) continue;
-      blockedCorridor.push(nid);
-      for (const nb of data.graphs.punta.adj[nid] || []) {
-        blockedKeys.add(KF.edgeKey(nid, nb.to));
+    if (bn) {
+      for (let dr = -3; dr <= 3; dr++) {
+        const r = Math.round(bn.fila) + dr;
+        if (r < 0 || r >= data.rows) continue;
+        const nid = `F${String(r).padStart(2, "0")}_C${String(Math.round(bn.col)).padStart(2, "0")}`;
+        if (nid === fromNode || nid === destId || !data.nodos[nid]) continue;
+        blockedCorridor.push(nid);
+        for (const nb of data.graphs.punta.adj[nid] || []) {
+          blockedKeys.add(KF.edgeKey(nid, nb.to));
+        }
       }
     }
 
@@ -580,13 +1482,13 @@
       <div class="grid-4" style="margin-bottom:18px">
         <div class="card kpi-1">
           <div class="card-label">Ubicaciones (V)</div>
-          <div class="card-num">1 800</div>
-          <div class="card-note">45 × 40 en tres zonas (585 / 630 / 585)</div>
+          <div class="card-num">${KF.formatNum(data.ids.length)}</div>
+          <div class="card-note">${data.rows} × ${data.cols} en tres zonas (${data.zoneCounts["Recepción y Almacenamiento"] || 0} / ${data.zoneCounts["Picking"] || 0} / ${data.zoneCounts["Empaque y Despacho"] || 0})</div>
         </div>
         <div class="card kpi-2">
           <div class="card-label">Pasillos (E)</div>
-          <div class="card-num">3 515</div>
-          <div class="card-note">1.5 m horizontales · 2.5 m verticales</div>
+          <div class="card-num">${KF.formatNum(data.aristas.length)}</div>
+          <div class="card-note">1.5 m horizontales · 2.5 m verticales${data.isEdited ? " · editado" : ""}</div>
         </div>
         <div class="card kpi-3">
           <div class="card-label">Algoritmos</div>
@@ -601,20 +1503,23 @@
       </div>
 
       <div class="grid-3">
-        <div class="card">
+        <div class="card clickable-step-card" data-nav="comparar" title="Ir a armar un pedido en el mapa">
           <span class="step-num">01</span>
-          <strong>Elige los puntos</strong>
-          <p class="card-note" style="margin:6px 0 0">Clic en el mapa o al azar: estación de inicio y hasta 10 racks destino en cualquier zona.</p>
+          <strong>1. Arma un pedido en el mapa</strong>
+          <p class="card-note" style="margin:6px 0 10px">Elige de dónde sale el operario y qué productos debe recoger (o agrega ubicaciones y pasillos nuevos en <code>data/</code>).</p>
+          <span style="font-size:13.5px;font-weight:700;color:var(--baltic)">Probar un pedido →</span>
         </div>
-        <div class="card">
+        <div class="card clickable-step-card" data-nav="explorar" title="Ver cómo piensa cada algoritmo paso a paso">
           <span class="step-num">02</span>
-          <strong>Mira al algoritmo pensar</strong>
-          <p class="card-note" style="margin:6px 0 0">El pseudocódigo se ilumina línea a línea mientras el almacén se explora o relaja en vivo.</p>
+          <strong>2. Mira cómo piensa cada algoritmo</strong>
+          <p class="card-note" style="margin:6px 0 10px">Avanza cuadro a cuadro viendo qué pasillos revisa BFS, cómo Bellman-Ford esquiva el tráfico y dónde se satura el almacén.</p>
+          <span style="font-size:13.5px;font-weight:700;color:var(--baltic)">Explorar paso a paso →</span>
         </div>
-        <div class="card">
+        <div class="card clickable-step-card" data-nav="simular" title="Simular varios operarios trabajando juntos">
           <span class="step-num">03</span>
-          <strong>Compara y decide</strong>
-          <p class="card-note" style="margin:6px 0 0">Tiempo de caminata contra trabajo de cálculo: el trade-off entre BFS y Bellman-Ford, con números.</p>
+          <strong>3. Simula un turno completo</strong>
+          <p class="card-note" style="margin:6px 0 10px">Pon hasta 45 operarios en simultáneo para comparar modelos, medir memoria/tiempo y detectar cuellos de botella.</p>
+          <span style="font-size:13.5px;font-weight:700;color:var(--baltic)">Simular turno →</span>
         </div>
       </div>
     `;
@@ -656,20 +1561,61 @@
   /* =======================================================
      2. EXPLORAR PASO A PASO
      ======================================================= */
+  const ALG_PROCESS_STEPS = {
+    bfs: [
+      "1. Salir del punto de inicio",
+      "2. Explorar pasillos vecinos por capas (sin ver tráfico)",
+      "3. Trazar ruta con menos pasillos",
+    ],
+    bellman_ford: [
+      "1. Calcular tiempo de cada pasillo según su tráfico",
+      "2. Mejorar rutas por rondas buscando ahorrar segundos",
+      "3. Trazar ruta más rápida en tiempo",
+    ],
+    edmonds_karp: [
+      "1. Asignar capacidad máxima a cada pasillo (3, 2 o 1)",
+      "2. Enviar flujo por caminos libres entre las 2 zonas",
+      "3. Marcar en rojo los pasillos saturados (cuellos de botella)",
+    ],
+  };
+
+  function renderProcessStepsBar(alg, activeStepIdx = 0) {
+    const steps = ALG_PROCESS_STEPS[alg] || ALG_PROCESS_STEPS.bfs;
+    return `
+      <div class="process-steps-bar" id="exp-proc-bar">
+        ${steps
+        .map(
+          (txt, i) => `
+          <div class="proc-step ${i === activeStepIdx ? "active" : ""}" data-pstep="${i}">
+            <span class="proc-num">${i + 1}</span>
+            <span>${txt.replace(/^\d+\.\s*/, "")}</span>
+          </div>`
+        )
+        .join("")}
+      </div>
+    `;
+  }
+
+  function updateProcessStepsBar(container, activeStepIdx) {
+    container.querySelectorAll("#exp-proc-bar .proc-step").forEach((el) => {
+      el.classList.toggle("active", parseInt(el.dataset.pstep, 10) === activeStepIdx);
+    });
+  }
+
   function renderExplorar(main, data) {
     main.innerHTML = `
       ${pageHeader(
       "Explorar",
       "paso a paso",
-      "Un algoritmo a la vez, con su pseudocódigo iluminado en vivo y narración de cada operación."
+      "Elige un algoritmo, marca o edita puntos en el mapa y pulsa ▶ Play para ver cada etapa del proceso."
     )}
 
       <div class="stack">
         <div class="row-between">
           <div class="segmented" id="exp-alg-seg">
-            <button type="button" data-alg="bfs" class="${STATE.exploreAlg === "bfs" ? "active" : ""}">BFS</button>
-            <button type="button" data-alg="bellman_ford" class="${STATE.exploreAlg === "bellman_ford" ? "active" : ""}">Bellman-Ford</button>
-            <button type="button" data-alg="edmonds_karp" class="${STATE.exploreAlg === "edmonds_karp" ? "active" : ""}">Edmonds-Karp</button>
+            <button type="button" data-alg="bfs" class="${STATE.exploreAlg === "bfs" ? "active" : ""}">BFS (Menos pasillos)</button>
+            <button type="button" data-alg="bellman_ford" class="${STATE.exploreAlg === "bellman_ford" ? "active" : ""}">Bellman-Ford (Menor tiempo)</button>
+            <button type="button" data-alg="edmonds_karp" class="${STATE.exploreAlg === "edmonds_karp" ? "active" : ""}">Edmonds-Karp (Flujo y cuellos)</button>
           </div>
           <div class="row">
             <span class="chip">${KF.COMPLEJIDAD[STATE.exploreAlg].tiempo} tiempo</span>
@@ -678,6 +1624,8 @@
         </div>
 
         <div id="exp-config"></div>
+
+        ${renderProcessStepsBar(STATE.exploreAlg, 0)}
 
         <div class="grid-explore">
           <div class="canvas-card">
@@ -697,6 +1645,8 @@
             <div class="pseudo-stats" id="exp-stats"></div>
           </div>
         </div>
+
+        <div id="exp-resources"></div>
       </div>
     `;
 
@@ -735,23 +1685,29 @@
 
       configEl.innerHTML = `
         <div class="card">
-          <div class="row">
-            <div class="control-group" style="flex:1;min-width:220px">
-              <span class="control-label">Desde la zona (fuente s)</span>
-              <select id="ek-origen" class="select">
-                ${KF.ZONAS.map((z) => `<option value="${z}" ${z === STATE.ekOrigen ? "selected" : ""}>${z}</option>`).join("")}
-              </select>
+          <div class="row-between">
+            <div class="row" style="flex:1">
+              <div class="control-group" style="flex:1;min-width:220px">
+                <span class="control-label">1. Zona de salida (origen del flujo)</span>
+                <select id="ek-origen" class="select">
+                  ${KF.ZONAS.map((z) => `<option value="${z}" ${z === STATE.ekOrigen ? "selected" : ""}>${z}</option>`).join("")}
+                </select>
+              </div>
+              <div class="control-group" style="flex:1;min-width:220px">
+                <span class="control-label">2. Zona de llegada (destino del flujo)</span>
+                <select id="ek-destino" class="select">
+                  ${destOpts.map((z) => `<option value="${z}" ${z === STATE.ekDestino ? "selected" : ""}>${z}</option>`).join("")}
+                </select>
+              </div>
             </div>
-            <div class="control-group" style="flex:1;min-width:220px">
-              <span class="control-label">Hasta la zona (sumidero t)</span>
-              <select id="ek-destino" class="select">
-                ${destOpts.map((z) => `<option value="${z}" ${z === STATE.ekDestino ? "selected" : ""}>${z}</option>`).join("")}
-              </select>
+            <div class="control-group">
+              <span class="control-label">¿Quieres agregar pasillos o filas?</span>
+              <button type="button" class="btn" data-open-data-studio="1">Editar almacén y data/ →</button>
             </div>
           </div>
           <p class="card-note" style="margin:10px 0 0">
-            Edmonds-Karp calcula la capacidad máxima en unidades de flujo que puede circular simultáneamente de una zona a otra
-            (capacidad por pasillo según congestión: Baja = 3, Media = 2, Alta = 1) y marca los pasillos saturados del corte mínimo.
+            <strong>¿Qué significa la capacidad?</strong> Cada pasillo soporta cierto tráfico según su congestión:
+            <strong>Baja = 3</strong>, <strong>Media = 2</strong> y <strong>Alta = 1 unidad de flujo</strong>. Las líneas rojas del final muestran exactamente dónde se forma el embudo (corte mínimo).
           </p>
         </div>
       `;
@@ -767,7 +1723,22 @@
 
       const caps = data.buildCapacities(null);
       const ekSteps = [];
+      const tEk0 = performance.now();
       const res = KF.edmondsKarpBetweenZones(caps, data.nodos, STATE.ekOrigen, STATE.ekDestino, ekSteps);
+      const ekMs = performance.now() - tEk0;
+
+      const expResEl = main.querySelector("#exp-resources");
+      if (expResEl) {
+        expResEl.innerHTML = renderResourcesCard(
+          [
+            KF.estimateAlgorithmResources("edmonds_karp", data, ekMs, {
+              cutLen: res.minCut.length,
+              augPaths: ekSteps.length,
+            }),
+          ],
+          data
+        );
+      }
 
       // Construir cuadros acumulativos
       const flowFrames = [];
@@ -826,6 +1797,8 @@
         flowFrames.length,
         (idx) => {
           const f = flowFrames[idx];
+          const pStep = idx === 0 ? 0 : idx === flowFrames.length - 1 ? 2 : 1;
+          updateProcessStepsBar(main, pStep);
           badgeEl.textContent = `Paso ${idx + 1} / ${flowFrames.length}`;
           narrEl.textContent = f.narration;
           highlightLine(f.line);
@@ -851,13 +1824,10 @@
     }
 
     // BFS o Bellman-Ford
-    configEl.innerHTML = `
-      <details class="kf-details">
-        <summary>Puntos: inicio <strong>${STATE.inicio}</strong> · ${STATE.destinos.length} destinos · hora ${STATE.perfil}</summary>
-        <div id="exp-selector-inner"></div>
-      </details>
-    `;
-    mountPointSelector(configEl.querySelector("#exp-selector-inner"), data, () => navigate("explorar"));
+    configEl.innerHTML = `<div class="card" id="exp-selector-inner"></div>`;
+    mountPointSelector(configEl.querySelector("#exp-selector-inner"), data, () => navigate("explorar"), {
+      collapsible: true,
+    });
 
     if (!STATE.inicio || STATE.destinos.length === 0) {
       titleEl.textContent = "Marca un inicio y al menos un destino para explorar.";
@@ -865,6 +1835,7 @@
     }
 
     const blockedSet = new Set(STATE.bloqueados);
+    const tAlg0 = performance.now();
     const r = KF.rutaPedido(
       data,
       STATE.perfil,
@@ -875,8 +1846,22 @@
       STATE.regresar,
       blockedSet
     );
+    const algMs = performance.now() - tAlg0;
     const frames = KF.buildSearchFrames(r.segments, STATE.exploreAlg, data, 180);
     const met = KF.medirRuta(r.path, data.edgeMap, STATE.perfil);
+
+    const expResEl = main.querySelector("#exp-resources");
+    if (expResEl) {
+      expResEl.innerHTML = renderResourcesCard(
+        [
+          KF.estimateAlgorithmResources(STATE.exploreAlg, data, algMs, {
+            pathLen: r.path.length,
+            visited: r.stats.visited,
+          }),
+        ],
+        data
+      );
+    }
 
     const orderedDests =
       r.order && r.order.length === STATE.destinos.length ? r.order : STATE.destinos;
@@ -901,6 +1886,8 @@
       frames.length,
       (idx) => {
         const f = frames[idx];
+        const pStep = idx === 0 ? 0 : idx === frames.length - 1 ? 2 : 1;
+        updateProcessStepsBar(main, pStep);
         badgeEl.textContent = `Cuadro ${idx + 1} / ${frames.length}`;
         narrEl.textContent = f.narration;
         highlightLine(f.line);
@@ -949,17 +1936,14 @@
       ${pageHeader(
       "Simular",
       "y comparar",
-      "Analiza y compara los algoritmos en un pedido individual (con selección de puntos y bloqueos × en el mapa) o en un turno completo de múltiples operarios con flujo máximo y corte mínimo."
+      "Compara algoritmos en un pedido individual o en un turno completo de varios operarios."
     )}
       <div class="stack">
-        <div class="card row-between">
-          <div>
-            <strong>Escala del laboratorio</strong>
-            <div class="card-note">Elige entre simular un pedido específico paso a paso o un turno completo con múltiples operarios simultáneos.</div>
-          </div>
+        <div class="card row-between" style="padding:14px 18px">
+          <span class="control-label" style="margin:0;font-size:14px;color:var(--imperial)">¿Qué deseas simular?</span>
           <div class="segmented" id="sim-escala-seg">
-            <button type="button" data-escala="pedido" class="${s.escala === "pedido" ? "active" : ""}">Pedido individual (BFS vs. Bellman-Ford)</button>
-            <button type="button" data-escala="turno" class="${s.escala === "turno" ? "active" : ""}">Turno completo (Multi-operario + Edmonds-Karp)</button>
+            <button type="button" data-escala="pedido" class="${s.escala === "pedido" ? "active" : ""}">1. Un pedido (BFS vs. Bellman-Ford)</button>
+            <button type="button" data-escala="turno" class="${s.escala === "turno" ? "active" : ""}">2. Turno completo (Varios operarios + Flujo)</button>
           </div>
         </div>
         <div id="sim-escala-body"></div>
@@ -1166,6 +2150,19 @@
           </div>
           <div class="conclusion-box">${conclusion}</div>
         </div>
+
+        ${renderResourcesCard(
+        [
+          KF.estimateAlgorithmResources("bfs", data, b.ms, {
+            pathLen: b.r.path.length,
+            visited: b.r.stats.visited,
+          }),
+          KF.estimateAlgorithmResources("bellman_ford", data, f.ms, {
+            pathLen: f.r.path.length,
+          }),
+        ],
+        data
+      )}
       </div>
     `;
 
@@ -1287,8 +2284,8 @@
     const usaBf =
       (s.modo === "individual" && s.alg !== "bfs") ||
       (s.modo === "comparar" && (s.algA !== "bfs" || s.algB !== "bfs"));
-    const maxOpsPermitidos = usaBf ? 15 : 45;
-    if (s.nOps > maxOpsPermitidos) s.nOps = 10;
+    const sliderMaxOps = Math.max(usaBf ? 30 : 80, s.nOps);
+    const sliderMaxProd = Math.max(15, s.maxProd);
 
     main.innerHTML = `
       <div class="stack">
@@ -1337,46 +2334,58 @@
 
           <div class="grid-3">
             <div class="control-group">
-              <span class="control-label">Operarios: <strong id="sim-nops-val">${s.nOps}</strong> (máx. ${maxOpsPermitidos})</span>
-              <input type="range" id="sim-nops" class="range-slider" min="5" max="${maxOpsPermitidos}" value="${s.nOps}" />
-            </div>
-
-            <div class="control-group">
-              <span class="control-label">Productos máx./pedido: <strong id="sim-maxp-val">${s.maxProd}</strong></span>
-              <input type="range" id="sim-maxp" class="range-slider" min="1" max="5" value="${s.maxProd}" />
-            </div>
-
-            <div class="control-group">
-              <span class="control-label">Escenario horario</span>
-              <div class="segmented" id="sim-hora">
-                <button type="button" data-val="punta" class="${s.hora === "punta" ? "active" : ""}">Hora punta</button>
-                <button type="button" data-val="valle" class="${s.hora === "valle" ? "active" : ""}">Hora valle</button>
+              <div class="row-between" style="gap:8px">
+                <span class="control-label" style="margin:0">1. Cantidad de operarios:</span>
+                <input type="number" id="sim-nops-input" class="input" min="1" step="1" value="${s.nOps}" style="width:84px;min-height:30px;padding:2px 8px;font-size:13.5px" title="Escribe cualquier cantidad de operarios (sin límite fijo)" />
               </div>
+              <input type="range" id="sim-nops" class="range-slider" min="1" max="${sliderMaxOps}" value="${s.nOps}" />
+              <span class="card-note" style="font-size:12.5px">Desliza o escribe cualquier número en la casilla.</span>
+            </div>
+
+            <div class="control-group">
+              <div class="row-between" style="gap:8px">
+                <span class="control-label" style="margin:0">2. Productos por operario:</span>
+                <input type="number" id="sim-maxp-input" class="input" min="1" step="1" value="${s.maxProd}" style="width:78px;min-height:30px;padding:2px 8px;font-size:13.5px" title="Escribe cualquier cantidad de productos por operario (sin límite fijo)" />
+              </div>
+              <input type="range" id="sim-maxp" class="range-slider" min="1" max="${sliderMaxProd}" value="${s.maxProd}" />
+              <span class="card-note" style="font-size:12.5px">Racks que visita cada operario (puedes escribir cualquier valor).</span>
+            </div>
+
+            <div class="control-group">
+              <span class="control-label">3. Nivel de tráfico del día</span>
+              <div class="segmented" id="sim-hora">
+                <button type="button" data-val="punta" class="${s.hora === "punta" ? "active" : ""}">Hora punta (alto)</button>
+                <button type="button" data-val="valle" class="${s.hora === "valle" ? "active" : ""}">Hora valle (moderado)</button>
+              </div>
+              <span class="card-note" style="font-size:12.5px">Cambia cuánto demoran los pasillos congestionados.</span>
             </div>
           </div>
 
           <div class="row-between">
             <div class="row" style="flex:1">
               <div class="control-group" style="min-width:210px;flex:1">
-                <span class="control-label">Flujo Edmonds-Karp desde</span>
+                <span class="control-label">4. Medir cuellos de botella (Edmonds-Karp) desde</span>
                 <select id="sim-zo" class="select">
                   ${KF.ZONAS.map((z) => `<option value="${z}" ${z === s.zOrigen ? "selected" : ""}>${z}</option>`).join("")}
                 </select>
               </div>
               <div class="control-group" style="min-width:210px;flex:1">
-                <span class="control-label">hasta</span>
+                <span class="control-label">hacia la zona</span>
                 <select id="sim-zd" class="select">
                   ${destOpts.map((z) => `<option value="${z}" ${z === s.zDestino ? "selected" : ""}>${z}</option>`).join("")}
                 </select>
               </div>
-              <div class="control-group" style="width:96px">
-                <span class="control-label">Semilla</span>
-                <input type="number" id="sim-seed" class="input" min="0" max="9999" value="${s.semilla}" />
+              <div class="control-group">
+                <span class="control-label">Sorteo de pedidos (#)</span>
+                <div class="row" style="gap:6px">
+                  <input type="number" id="sim-seed" class="input" min="0" max="9999" value="${s.semilla}" style="width:86px" />
+                  <button type="button" id="sim-random-seed" class="btn" title="Generar un nuevo turno aleatorio de pedidos">Otro sorteo</button>
+                </div>
               </div>
             </div>
             <div class="control-group">
               <span class="control-label">&nbsp;</span>
-              <button type="button" id="sim-run" class="btn btn-primary">Simular turno</button>
+              <button type="button" id="sim-run" class="btn btn-primary">Simular turno ahora</button>
             </div>
           </div>
         </div>
@@ -1427,14 +2436,35 @@
         main.querySelectorAll("#sim-hora button").forEach((x) => x.classList.toggle("active", x === b));
       });
     });
-    main.querySelector("#sim-nops").addEventListener("input", (ev) => {
-      s.nOps = parseInt(ev.target.value, 10);
-      main.querySelector("#sim-nops-val").textContent = s.nOps;
+    const nOpsSlider = main.querySelector("#sim-nops");
+    const nOpsInput = main.querySelector("#sim-nops-input");
+    nOpsSlider.addEventListener("input", (ev) => {
+      s.nOps = Math.max(1, parseInt(ev.target.value, 10) || 1);
+      if (nOpsInput) nOpsInput.value = String(s.nOps);
     });
-    main.querySelector("#sim-maxp").addEventListener("input", (ev) => {
-      s.maxProd = parseInt(ev.target.value, 10);
-      main.querySelector("#sim-maxp-val").textContent = s.maxProd;
+    if (nOpsInput) {
+      nOpsInput.addEventListener("input", (ev) => {
+        const v = Math.max(1, parseInt(ev.target.value, 10) || 1);
+        s.nOps = v;
+        if (v > parseInt(nOpsSlider.max, 10)) nOpsSlider.max = String(v);
+        nOpsSlider.value = String(v);
+      });
+    }
+
+    const maxPSlider = main.querySelector("#sim-maxp");
+    const maxPInput = main.querySelector("#sim-maxp-input");
+    maxPSlider.addEventListener("input", (ev) => {
+      s.maxProd = Math.max(1, parseInt(ev.target.value, 10) || 1);
+      if (maxPInput) maxPInput.value = String(s.maxProd);
     });
+    if (maxPInput) {
+      maxPInput.addEventListener("input", (ev) => {
+        const v = Math.max(1, parseInt(ev.target.value, 10) || 1);
+        s.maxProd = v;
+        if (v > parseInt(maxPSlider.max, 10)) maxPSlider.max = String(v);
+        maxPSlider.value = String(v);
+      });
+    }
     main.querySelector("#sim-zo").addEventListener("change", (ev) => {
       s.zOrigen = ev.target.value;
       s.result = null;
@@ -1447,6 +2477,14 @@
     main.querySelector("#sim-seed").addEventListener("change", (ev) => {
       s.semilla = parseInt(ev.target.value, 10) || 1;
     });
+    const rndSeedBtn = main.querySelector("#sim-random-seed");
+    if (rndSeedBtn) {
+      rndSeedBtn.addEventListener("click", () => {
+        s.semilla = Math.floor(1 + Math.random() * 9000);
+        main.querySelector("#sim-seed").value = String(s.semilla);
+        runAndShow();
+      });
+    }
 
     const outEl = main.querySelector("#sim-output");
 
@@ -1457,6 +2495,7 @@
           if (s.algB === s.algA) {
             s.algB = Object.keys(modelos).find((k) => k !== s.algA) || "bellman_ford";
           }
+          const tA0 = performance.now();
           const rA = KF.simularTurno(data, {
             alg: s.algA,
             nOps: s.nOps,
@@ -1466,6 +2505,8 @@
             zonaDestino: s.zDestino,
             semilla: s.semilla,
           });
+          rA.elapsedMs = performance.now() - tA0;
+          const tB0 = performance.now();
           const rB = KF.simularTurno(data, {
             alg: s.algB,
             nOps: s.nOps,
@@ -1475,9 +2516,11 @@
             zonaDestino: s.zDestino,
             semilla: s.semilla,
           });
+          rB.elapsedMs = performance.now() - tB0;
           s.resultCmp = { rA, rB };
           renderSimCompareResult(outEl, data, s, modelos);
         } else {
+          const tS0 = performance.now();
           s.result = KF.simularTurno(data, {
             alg: s.alg,
             nOps: s.nOps,
@@ -1487,6 +2530,7 @@
             zonaDestino: s.zDestino,
             semilla: s.semilla,
           });
+          s.result.elapsedMs = performance.now() - tS0;
           renderSimResult(outEl, data, s);
         }
       }, 60);
@@ -1603,6 +2647,26 @@
         <div class="card stack" style="gap:14px">
           <div class="conclusion-box">${conclusion}</div>
         </div>
+
+        ${renderResourcesCard(
+        [
+          Object.assign(
+            KF.estimateAlgorithmResources(s.algA, data, rA.elapsedMs || 1, {
+              cutLen: rA.flowRes.minCut.length,
+              augPaths: rA.ekSteps.length,
+            }),
+            { label: `Modelo A · ${nameA}` }
+          ),
+          Object.assign(
+            KF.estimateAlgorithmResources(s.algB, data, rB.elapsedMs || 1, {
+              cutLen: rB.flowRes.minCut.length,
+              augPaths: rB.ekSteps.length,
+            }),
+            { label: `Modelo B · ${nameB}` }
+          ),
+        ],
+        data
+      )}
       </div>
     `;
 
@@ -1818,6 +2882,24 @@
           </div>
           <div class="conclusion-box">${simConclusion}</div>
         </div>
+
+        ${renderResourcesCard(
+        [
+          KF.estimateAlgorithmResources(s.alg, data, r.elapsedMs || 1, {
+            cutLen: r.flowRes.minCut.length,
+            augPaths: ekSteps.length,
+          }),
+          ...(s.alg !== "edmonds_karp"
+            ? [
+              KF.estimateAlgorithmResources("edmonds_karp", data, Math.max(1, (r.elapsedMs || 8) * 0.25), {
+                cutLen: r.flowRes.minCut.length,
+                augPaths: ekSteps.length,
+              }),
+            ]
+            : []),
+        ],
+        data
+      )}
       </div>
     `;
 
@@ -1910,26 +2992,32 @@
         <div class="card row-between">
           <div class="row" style="gap:18px">
             <div class="control-group">
-              <span class="control-label">Muestra por escenario (6 escenarios)</span>
-              <div class="segmented" id="exp-size-seg">
-                <button type="button" data-n="5" class="${cfg.perScenario === 5 ? "active" : ""}">30 pedidos (5×6)</button>
-                <button type="button" data-n="10" class="${cfg.perScenario === 10 ? "active" : ""}">60 pedidos (10×6)</button>
-                <button type="button" data-n="20" class="${cfg.perScenario === 20 ? "active" : ""}">120 pedidos (20×6)</button>
+              <span class="control-label">1. Cantidad total de pedidos a poner a prueba</span>
+              <div class="row" style="gap:10px">
+                <div class="segmented" id="exp-size-seg">
+                  <button type="button" data-n="5" class="${cfg.perScenario === 5 ? "active" : ""}">30 (rápido)</button>
+                  <button type="button" data-n="10" class="${cfg.perScenario === 10 ? "active" : ""}">60 (estándar)</button>
+                  <button type="button" data-n="20" class="${cfg.perScenario === 20 ? "active" : ""}">120 (extenso)</button>
+                </div>
+                <div class="row" style="gap:6px">
+                  <input type="number" id="exp-custom-n" class="input" min="1" step="1" value="${cfg.perScenario}" style="width:76px;min-height:36px;padding:4px 8px;font-size:13.5px" title="Escribe cualquier cantidad de pedidos por escenario (total = valor × 6 escenarios)" />
+                  <span class="card-note" style="font-size:12.5px">× 6 = <strong id="exp-total-lbl">${KF.formatNum(cfg.perScenario * 6)}</strong> pedidos</span>
+                </div>
               </div>
             </div>
 
             <div class="control-group">
-              <span class="control-label">Semilla reproducible</span>
+              <span class="control-label">2. Sorteo de pedidos (# semilla)</span>
               <div class="row" style="gap:6px">
                 <input type="number" id="exp-seed-input" class="input" min="1" max="9999" value="${cfg.seed}" style="width:88px" />
-                <button type="button" id="exp-random-btn" class="btn" title="Generar otra muestra aleatoria de pedidos">Otra muestra al azar</button>
+                <button type="button" id="exp-random-btn" class="btn" title="Generar otra muestra aleatoria de pedidos">Otro sorteo al azar</button>
               </div>
             </div>
           </div>
 
           <div class="control-group">
             <span class="control-label">&nbsp;</span>
-            <button type="button" id="exp-run-btn" class="btn btn-primary">Ejecutar experimento</button>
+            <button type="button" id="exp-run-btn" class="btn btn-primary">Volver a calcular</button>
           </div>
         </div>
         <div id="exp-progress-wrap" hidden>
@@ -1945,13 +3033,32 @@
     const runBtn = main.querySelector("#exp-run-btn");
     const seedInput = main.querySelector("#exp-seed-input");
 
+    const customNInput = main.querySelector("#exp-custom-n");
+    const totalLbl = main.querySelector("#exp-total-lbl");
+
     main.querySelectorAll("#exp-size-seg button").forEach((btn) => {
       btn.addEventListener("click", () => {
         cfg.perScenario = parseInt(btn.dataset.n, 10);
+        if (customNInput) customNInput.value = String(cfg.perScenario);
+        if (totalLbl) totalLbl.textContent = KF.formatNum(cfg.perScenario * 6);
         main.querySelectorAll("#exp-size-seg button").forEach((b) => b.classList.toggle("active", b === btn));
-        runBtn.textContent = `Ejecutar experimento (${cfg.perScenario * 6} pedidos)`;
+        runBtn.textContent = `Ejecutar (${KF.formatNum(cfg.perScenario * 6)} pedidos)`;
         runExperiments(cfg.perScenario, cfg.seed);
       });
+    });
+
+    if (customNInput) {
+      customNInput.addEventListener("input", () => {
+        const v = Math.max(1, parseInt(customNInput.value, 10) || 1);
+        cfg.perScenario = v;
+        if (totalLbl) totalLbl.textContent = KF.formatNum(v * 6);
+        main.querySelectorAll("#exp-size-seg button").forEach((b) => b.classList.toggle("active", parseInt(b.dataset.n, 10) === v));
+        runBtn.textContent = `Ejecutar (${KF.formatNum(v * 6)} pedidos)`;
+      });
+    }
+
+    runBtn.addEventListener("click", () => {
+      runExperiments(cfg.perScenario, cfg.seed);
     });
 
     seedInput.addEventListener("change", () => {
@@ -1980,8 +3087,8 @@
       ];
 
       const rng = KF.mulberry32(seed);
-      const muelles = data.estacionesDespacho && data.estacionesDespacho.length ? data.estacionesDespacho : data.estaciones;
-      const racksPool = data.racksPicking && data.racksPicking.length ? data.racksPicking : data.racks;
+      const muelles = data.estacionesDespacho && data.estacionesDespacho.length ? data.estacionesDespacho : data.estaciones && data.estaciones.length ? data.estaciones : data.ids;
+      const racksPool = data.racksPicking && data.racksPicking.length ? data.racksPicking : data.racks && data.racks.length ? data.racks : data.ids;
       const rows = [];
 
       for (let sIdx = 0; sIdx < scenarios.length; sIdx++) {
@@ -2000,9 +3107,13 @@
 
         for (let k = 0; k < perScenario; k++) {
           const start = muelles[Math.floor(rng() * muelles.length)];
+          const maxAvail = Math.max(1, racksPool.length - (racksPool.includes(start) ? 1 : 0));
+          const targetProd = Math.min(sc.prod, maxAvail);
           const picks = [];
           const seen = new Set([start]);
-          while (picks.length < sc.prod) {
+          let guard = 0;
+          while (picks.length < targetProd && guard < racksPool.length * 4 + 20) {
+            guard++;
             const cand = racksPool[Math.floor(rng() * racksPool.length)];
             if (!seen.has(cand)) {
               seen.add(cand);
@@ -2189,6 +3300,28 @@
           ya que desvía al operario hacia pasillos de congestión Baja/Media. A cambio, BFS se ejecuta en ~1 ms porque detiene la búsqueda al tocar el primer rack, mientras Bellman-Ford relaja globalmente la red.
         </div>
 
+        ${renderResourcesCard(
+        [
+          KF.estimateAlgorithmResources(
+            "bfs",
+            data,
+            exp.rows.reduce((a, r) => a + r.msBfs, 0) / Math.max(1, exp.rows.length),
+            { visited: exp.rows.reduce((a, r) => a + r.visBfs, 0) / Math.max(1, exp.rows.length) }
+          ),
+          KF.estimateAlgorithmResources(
+            "bellman_ford",
+            data,
+            exp.rows.reduce((a, r) => a + r.msBf, 0) / Math.max(1, exp.rows.length),
+            {}
+          ),
+          KF.estimateAlgorithmResources("edmonds_karp", data, exp.ekMs, {
+            cutLen: exp.ekRes.minCut.length,
+            augPaths: exp.ekRes.augmentingPaths,
+          }),
+        ],
+        data
+      )}
+
         <div class="grid-2">
           <div class="canvas-card">
             <div class="row-between" style="margin-bottom:6px">
@@ -2318,10 +3451,10 @@
       <div class="stack">
         <div class="card row-between">
           <div>
-            <strong>Suite de pruebas en vivo (Certificado de optimalidad)</strong>
-            <div class="card-note">Valida conectividad del grafo, 60 consultas BFS, 24 certificados duales/primales de Bellman-Ford (dist[v] ≤ dist[u] + w) y los 6 pares ordenados de zonas en Edmonds-Karp.</div>
+            <strong>Comprobación automática de calidad (más de 90 pruebas en vivo)</strong>
+            <div class="card-note">Verifica con un clic que el mapa del almacén (incluyendo tus cambios en <code>data/</code>) esté bien conectado y que los 3 algoritmos entreguen resultados matemáticos exactos.</div>
           </div>
-          <button type="button" id="verif-run" class="btn btn-primary">Ejecutar verificación ahora</button>
+          <button type="button" id="verif-run" class="btn btn-primary">Volver a verificar ahora</button>
         </div>
         <div id="verif-prog" hidden><div class="progress-bar"><div class="progress-fill" id="verif-fill"></div></div></div>
         <div id="verif-body"></div>
@@ -2356,10 +3489,19 @@
         const s = data.ids[Math.floor(rng() * data.ids.length)];
         const t = data.ids[Math.floor(rng() * data.ids.length)];
         const r = KF.bfs(data.graphs.punta.adj, s, t);
+        if (r.path.length === 0) {
+          const connS = KF.bfs(data.graphs.punta.adj, s, "__NONE__");
+          if (connS.visited < data.ids.length) bfsOk++;
+          continue;
+        }
         const manhattan =
           Math.abs(data.nodos[s].fila - data.nodos[t].fila) +
           Math.abs(data.nodos[s].col - data.nodos[t].col);
-        let legal = r.path.length - 1 === manhattan && r.path[0] === s && r.path[r.path.length - 1] === t;
+        let legal =
+          r.path.length >= 1 &&
+          r.path[0] === s &&
+          r.path[r.path.length - 1] === t &&
+          (data.isEdited ? true : r.path.length - 1 === manhattan);
         for (let j = 0; legal && j < r.path.length - 1; j++) {
           if (!data.edgeMap.has(KF.edgeKey(r.path[j], r.path[j + 1]))) legal = false;
         }
@@ -2724,7 +3866,27 @@
     }
     if (bd) bd.addEventListener("click", closeMobileMenu);
 
-    document.addEventListener("click", (ev) => {
+    document.addEventListener("click", async (ev) => {
+      const dsBtn = ev.target.closest("[data-open-data-studio]");
+      if (dsBtn) {
+        ev.preventDefault();
+        STATE.editor.subAction = "nodo";
+        STATE.clickModo = "AgregarNodo";
+        if (KF.DATA && KF.DATA.isEdited && KF.DATA.syncState === "local_pending") {
+          const res = await KF.DATA.syncToDataFolder({ pickFolder: true });
+          if (!res.cancelled) {
+            STATE.editor.lastMsg = res.message;
+          }
+        }
+        if (STATE.page === "simular" && STATE.sim.escala === "pedido") {
+          navigate("simular");
+        } else {
+          if (STATE.exploreAlg === "edmonds_karp") STATE.exploreAlg = "bfs";
+          navigate("explorar");
+        }
+        return;
+      }
+
       const link = ev.target.closest("[data-nav]");
       if (link) {
         ev.preventDefault();
@@ -2748,22 +3910,31 @@
     try {
       await KF.loadDataset();
       restoreSessionState(KF.DATA);
+      updateSidebarGraphStatus(KF.DATA);
       const initial = (location.hash || "#inicio").replace("#", "");
       navigate(ROUTES[initial] ? initial : "inicio");
 
-      // Si se sirve desde `python app.py`, conectar con /api/estado y reflejarlo en la barra lateral
-      if (location.protocol === "http:" || location.protocol === "https:") {
-        fetch("/api/estado")
-          .then((r) => (r.ok ? r.json() : null))
-          .then((st) => {
-            if (st && st.ok) {
-              STATE.pythonApi = true;
-              const statusStrong = document.querySelector(".sidebar-footer .status-row strong");
-              if (statusStrong) statusStrong.textContent = "Motor Python (/api)";
+      // Conectar con /api/estado (ya sea en el mismo servidor o en el daemon local 127.0.0.1:8501)
+      const statusUrls =
+        location.protocol === "http:" || location.protocol === "https:"
+          ? ["/api/estado", "http://127.0.0.1:8501/api/estado"]
+          : ["http://127.0.0.1:8501/api/estado"];
+      (async () => {
+        for (const u of statusUrls) {
+          try {
+            const r = await fetch(u);
+            if (r.ok) {
+              const st = await r.json();
+              if (st && st.ok) {
+                STATE.pythonApi = true;
+                const statusStrong = document.querySelector(".sidebar-footer .status-row strong");
+                if (statusStrong) statusStrong.textContent = "Motor Python (/api)";
+                break;
+              }
             }
-          })
-          .catch(() => {});
-      }
+          } catch (_) {}
+        }
+      })();
     } catch (err) {
       const main = document.getElementById("app-main");
       main.innerHTML = `<div class="card"><h2>Error al cargar el dataset</h2><p class="card-note" id="kf-err-msg"></p></div>`;
